@@ -12,10 +12,13 @@
 #
 ##########################################################
 
-import pcbnew
+import sys
 
 def log_message(message, log_type="INFO"):
     """Logs a message in the KiCad scripting console."""
     full_message = f"[KI-Search] [{log_type}] {message}"
     print(full_message)  # Prints to KiCad's scripting console
-    pcbnew.GetKernel().GetLogManager().Log(full_message)  # Logs to KiCad messages panel
+    # The standalone window has no PCB Editor or pcbnew module.
+    pcbnew = sys.modules.get('pcbnew')
+    if pcbnew is not None:
+        pcbnew.GetKernel().GetLogManager().Log(full_message)  # KiCad messages panel

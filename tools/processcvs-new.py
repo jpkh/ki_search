@@ -31,6 +31,7 @@ Usage:
 import argparse
 import csv
 import hashlib
+import importlib.util
 import os
 import re
 import sqlite3
@@ -38,6 +39,14 @@ from datetime import datetime
 
 SCHEMA_VERSION = 1
 DB_FILENAME = 'components.db'
+
+# Load the shared normalizer without importing KiCad/wx registration.
+_PACKAGE_CODES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  '..', 'plugins', 'package_codes.py')
+_package_spec = importlib.util.spec_from_file_location('package_codes', _PACKAGE_CODES_PATH)
+_package_codes = importlib.util.module_from_spec(_package_spec)
+_package_spec.loader.exec_module(_package_codes)
+normalize_lcsc_package = _package_codes.normalize_lcsc_package
 
 
 # ---------------------------------------------------------------- schema
@@ -330,7 +339,7 @@ def import_csv(db_path, csv_path, supplier):
                         'manufacture_part_number': (row.get('Manufacture Part Number') or '').strip(),
                         'manufacturer': (row.get('Manufacturer') or '').strip(),
                         'customer_no': (row.get('Customer NO.') or '').strip(),
-                        'package': (row.get('Package') or '').strip(),
+                        'package': normalize_lcsc_package(row.get('Package')),
                         'description': (row.get('Description') or '').strip(),
                         'rohs': (row.get('RoHS') or '').strip(),
                         'order_qty': qty,
@@ -432,7 +441,7 @@ def _build_history_index(cvsdone):
                 for row in reader:
                     lcsc = (row.get('LCSC Part Number') or row.get('DigiKey Part #') or '').strip()
                     mfg = (row.get('Manufacture Part Number') or '').strip()
-                    package = (row.get('Package') or '').strip()
+                    package = normalize_lcsc_package(row.get('Package'))
                     desc = (row.get('Description') or '').strip()
                     qty = _parse_qty(row.get('Quantity') or row.get('Order Qty.'))
                     unit = _get_unit(row)
@@ -489,7 +498,7 @@ def rescan_and_repair(db_path, cvsdone, dry_run=True):
 
         lcsc = (row['lcsc_part_number'] or '').strip()
         mfg = (row['manufacture_part_number'] or '').strip()
-        package = (row['package'] or '').strip()
+        package = normalize_lcsc_package(row['package'])
         desc = (row['description'] or '').strip()
 
         new_unit = None

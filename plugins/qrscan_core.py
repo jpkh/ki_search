@@ -252,9 +252,19 @@ class ScanSession:
             return ['{} -> NOT FOUND in DB'.format(label)], None
 
         exact, details = narrow_candidates(candidates, on, qty)
-        if exact:
+        if len(exact) == 1:
             self.counters['found'] += 1
             return self._apply(label, exact)
+
+        multiple_exact = len(exact) > 1
+        if multiple_exact:
+            # Equal-sized lots from the same order are indistinguishable by
+            # QR alone. Show only the matching lots and require one choice.
+            ids = {row['rowid'] for row in exact}
+            pairs = [(row, detail) for row, detail in zip(candidates, details)
+                     if row[0] in ids]
+            candidates = [row for row, _ in pairs]
+            details = [detail for _, detail in pairs]
 
         # No exact order/qty match: the QR order field is unreliable
         # (e.g. old GB-prefixed labels) or the bag's order is not in the
@@ -263,7 +273,8 @@ class ScanSession:
         # listed first and marked with *. In dry-run mode the selection
         # is still requested, but nothing is written.
         self.counters['found'] += 1
-        msgs = ['{} -> no exact order/qty match. Candidate rows:'.format(label)]
+        reason = ('multiple exact lots' if multiple_exact else 'no exact order/qty match')
+        msgs = ['{} -> {}. Candidate rows:'.format(label, reason)]
         display_order = list(range(len(candidates)))
         if qty is not None:
             display_order.sort(
@@ -274,6 +285,8 @@ class ScanSession:
             marker = '*' if (qty is not None and candidates[i][1] == qty) else ' '
             msgs.append('   {}. {} {}'.format(disp, marker, details[i]))
 
+        if self.auto_yes and multiple_exact:
+            return msgs + ['Multiple exact lots; no rows changed. Select a lot manually.'], None
         if self.auto_yes:
             chosen = [_row_dict(candidates, i) for i in display_order]
             more, prompt = self._apply(label, chosen)

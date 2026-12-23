@@ -21,9 +21,19 @@ from .importer import (get_locations, add_location, update_location,
                        set_location_disabled)
 
 
+_settings_file_override = None
+
+
+def set_settings_file_override(path):
+    """Use the installed plugin options from the standalone launcher."""
+    global _settings_file_override
+    _settings_file_override = os.path.abspath(os.fspath(path)) if path is not None else None
+
+
 def get_settings_file_path():
-    """Settings live next to the plugin code (created at runtime, never shipped)."""
-    return os.path.join(os.path.dirname(os.path.realpath(__file__)), settingsFileName)
+    """Use the shared options override, else the existing plugin-local file."""
+    return _settings_file_override or os.path.join(
+        os.path.dirname(os.path.realpath(__file__)), settingsFileName)
 
 
 DEFAULT_OPTIONS = {

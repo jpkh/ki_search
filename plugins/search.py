@@ -15,13 +15,13 @@
 import os
 import sqlite3
 import wx
-import pcbnew
+import wx.adv
 import webbrowser
 
 from .config import COLUMNS, default_db_relpath, default_db_filename, plugin_version, LOCATION_EMPTY
 from .settings import load_options, save_options, SettingsDialog
 from .importer import (get_db_stats, ensure_schema, ImportDialog,
-                       set_component_location, get_locations)
+                       set_component_location, get_locations, split_component_lot)
 from .qrscan_dialog import ScanQRDialog
 from .log_util import log_message
 
@@ -64,22 +64,6 @@ class EditLocationDialog(wx.Dialog):
         selection = self.choice.GetSelection()
         raw = self._ids[selection]
         return None if raw == self.CLEAR_LABEL else int(raw)
-
-
-class SearchDatabasePlugin(pcbnew.ActionPlugin):
-    def __init__(self):
-        super().__init__()
-        self.name = "Component Search"
-        self.category = "Component Management"
-        self.description = "Search for components in the database"
-        self.show_toolbar_button = True
-        self.icon_file_name = os.path.join(os.path.dirname(__file__), 'icon.png')
-
-    def Run(self):
-        frame = wx.GetActiveWindow()
-        dlg = SearchDialog(frame)
-        dlg.ShowModal()
-        dlg.Destroy()
 
 
 class SearchDialog(wx.Dialog):
@@ -189,7 +173,7 @@ class SearchDialog(wx.Dialog):
             stats = get_db_stats(db_path)
         last = stats['last_update'] or 'unknown'
         self.info_label.SetLabel(
-            "Components in DB: {}   |   DB: {}   |   Last update: {}".format(
+            "Component lots in DB: {}   |   DB: {}   |   Last update: {}".format(
                 stats['total'], db_path, last))
 
     def _ensure_database(self, db_path):
@@ -287,6 +271,8 @@ class SearchDialog(wx.Dialog):
                 'source_file': values.get('source_file'),
                 'supplier': values.get('supplier'),
                 'location_id': values.get('location_id'),
+                'order_qty': values.get('order_qty'),
+                'part_number': values.get('lcsc_part_number'),
             })
 
     def on_result_motion(self, event):
@@ -319,6 +305,10 @@ class SearchDialog(wx.Dialog):
         edit_item = menu.Append(wx.ID_ANY, "Edit Location…")
         self.Bind(wx.EVT_MENU,
                   lambda evt: self.on_edit_location(item_index), edit_item)
+        qty = self._row_meta[item_index].get('order_qty')
+        split_item = menu.Append(wx.ID_ANY, "Split Quantity...")
+        split_item.Enable(type(qty) is int and qty > 1)
+        menu.Bind(wx.EVT_MENU, lambda evt: self.on_split_quantity(item_index), split_item)
         if self._last_location_id:
             locations = get_locations(self.get_database_path())
             code = next((c for i, c, _n, _d in locations
@@ -330,6 +320,40 @@ class SearchDialog(wx.Dialog):
                           quick_item)
         self.result_list.PopupMenu(menu)
         menu.Destroy()
+
+    def on_split_quantity(self, item_index):
+        """Create a separately locatable lot without adding purchased stock."""
+        if not (0 <= item_index < len(self._row_meta)):
+            return
+        meta = self._row_meta[item_index]
+        qty = meta.get('order_qty')
+        if type(qty) is not int or qty < 2:
+            wx.MessageBox("This lot needs at least two components to split.",
+                          "Split Quantity", wx.OK | wx.ICON_INFORMATION)
+            return
+        part = meta['part_number']
+        dlg = wx.NumberEntryDialog(
+            self,
+            "{}: {} components in this lot.\n"
+            "The original lot keeps its location. The new lot is unassigned."
+            .format(part, qty),
+            "Quantity for the new lot:", "Split Quantity", 1, 1, qty - 1)
+        try:
+            if dlg.ShowModal() != wx.ID_OK:
+                return
+            new_qty = dlg.GetValue()
+        finally:
+            dlg.Destroy()
+        try:
+            split_component_lot(self.get_database_path(), meta['rowid'],
+                                new_qty, qty, part, meta['import_id'])
+        except Exception as e:
+            wx.MessageBox(str(e), "Split Quantity", wx.OK | wx.ICON_ERROR)
+            return
+        # Show both lots even if the previous search used the old quantity.
+        self.search_ctrl.SetValue(part or "")
+        self._refresh_info()
+        self.on_search(None)
 
     def on_edit_location(self, item_index):
         """Open the small location picker and persist the choice to the DB."""

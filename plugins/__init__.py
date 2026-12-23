@@ -15,7 +15,7 @@
 from .log_util import log_message
 
 try:
-    from .search import SearchDatabasePlugin
+    from .action_plugin import SearchDatabasePlugin
     plugin = SearchDatabasePlugin()
     plugin.register()
     log_message("Plugin initialized successfully.")

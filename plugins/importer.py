@@ -18,10 +18,12 @@ import os
 import re
 import sqlite3
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 
 import wx
 
 from .config import LOCATIONS, SCHEMA_VERSION
+from .package_codes import normalize_lcsc_package
 
 
 LOCATION_ID_START = 1001
@@ -192,6 +194,77 @@ def set_component_location(db_path, rowid, location_id):
             "UPDATE components SET location_id = ?, location = NULL WHERE rowid = ?",
             (location_id or None, rowid))
         conn.commit()
+    finally:
+        conn.close()
+
+
+def split_component_lot(db_path, rowid, new_qty, expected_qty,
+                        expected_part, expected_import_id):
+    """Split one physical lot, keeping the original location on the remainder.
+
+    The new lot starts unassigned. Both keep supplier/order provenance and
+    unit price; the extended price is allocated proportionally, not copied.
+    A write transaction and stale-row check prevent concurrent double splits.
+    No schema changes and no changes to the historical imports row.
+    """
+    if type(new_qty) is not int or new_qty <= 0:
+        raise ValueError("New lot quantity must be a positive whole number.")
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT order_qty, order_price, lcsc_part_number, import_id "
+            "FROM components WHERE rowid = ?", (rowid,)).fetchone()
+        if row is None:
+            raise ValueError("This component lot no longer exists. Search again.")
+        qty, total, part, import_id = row
+        if (qty != expected_qty or part != expected_part
+                or import_id != expected_import_id):
+            raise ValueError("This lot changed since the search. Search again.")
+        if type(qty) is not int or not 0 < new_qty < qty:
+            raise ValueError("New lot quantity must be less than the current lot.")
+        remaining_qty = qty - new_qty
+        if total is None:
+            new_total = remaining_total = None
+        else:
+            amount = Decimal(str(total))
+            exact = amount * Decimal(new_qty) / Decimal(qty)
+            # Retain the original total's precision, at least four decimals.
+            # Do not round a nonzero allocation down to zero (the price
+            # repair tool treats zero as a missing price).
+            quantum = Decimal(1).scaleb(min(-4, amount.as_tuple().exponent))
+            allocated = exact.quantize(quantum, rounding=ROUND_HALF_UP)
+            if amount and (not allocated or allocated == amount):
+                allocated = exact
+            new_total = float(allocated)
+            remaining_total = float(amount - allocated)
+
+        created = conn.execute("""
+            INSERT INTO components (
+                lcsc_part_number, manufacture_part_number, manufacturer,
+                customer_no, package, description, rohs, order_qty,
+                min_mult_order_qty, unit_price, order_price, supplier,
+                import_id, schema_version, location, location_id
+            )
+            SELECT lcsc_part_number, manufacture_part_number, manufacturer,
+                   customer_no, package, description, rohs, ?,
+                   min_mult_order_qty, unit_price, ?, supplier,
+                   import_id, schema_version, NULL, NULL
+            FROM components WHERE rowid = ?
+            """, (new_qty, new_total, rowid))
+        if created.rowcount != 1:
+            raise RuntimeError("Could not create the new lot.")
+        new_rowid = created.lastrowid
+        changed = conn.execute(
+            "UPDATE components SET order_qty = ?, order_price = ? WHERE rowid = ?",
+            (remaining_qty, remaining_total, rowid))
+        if changed.rowcount != 1:
+            raise RuntimeError("Could not update the original lot.")
+        conn.commit()
+        return new_rowid
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -481,7 +554,7 @@ def import_csv(db_path, csv_path, supplier):
                         'manufacture_part_number': (row.get('Manufacture Part Number') or '').strip(),
                         'manufacturer': (row.get('Manufacturer') or '').strip(),
                         'customer_no': (row.get('Customer NO.') or '').strip(),
-                        'package': (row.get('Package') or '').strip(),
+                        'package': normalize_lcsc_package(row.get('Package')),
                         'description': (row.get('Description') or '').strip(),
                         'rohs': (row.get('RoHS') or '').strip(),
                         'order_qty': qty,

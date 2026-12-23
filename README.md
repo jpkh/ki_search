@@ -29,6 +29,13 @@ its page on the supplier's site (LCSC or DigiKey).
   (e.g. `R01`, `B02`, `BU3`), or `+++` when none is set. Right-click a
   result row and choose **Edit Location…** to pick a code from the static
   list, or clear it.
+- **Split Quantity...** on a result row divides an imported quantity into
+  two independently locatable physical lots. The original keeps its location;
+  the new lot starts unassigned. Supplier details, order provenance and unit
+  price are copied, and the original extended price is split proportionally.
+  The combined quantity and extended price remain unchanged. For example,
+  split 1,000 from 11,000 to retain a 10,000-piece reel plus a 1,000-piece bag.
+  Assign the two locations with **Edit Location.**; no new purchase is recorded.
 
 ## Importing data
 
@@ -81,6 +88,17 @@ The same matching logic as `tools/qrscan-add.py` (shared in
 `plugins/qrscan_core.py`): one bag = one row, already-marked rows are skipped,
 overwrites and uncertain scans ask before changing anything, and a timestamped
 backup of the database is made before the first write.
+
+## Standalone window (no PCB Editor)
+
+Double-click `tools/ki-search.cmd` on Windows (KiCad 10 bundled Python),
+or run `python tools/ki-search.py` from an environment with wxPython.
+The launcher uses the same search UI including lot splitting, import,
+QR scanning and locations. It reuses the latest installed KI-Search options
+file in Documents/KiCad, so the configured database is shared. If none
+is found, set the database folder in Settings. Use `--settings PATH` to
+select an options JSON explicitly or `--search PART` for a quick search.
+Set `KI_SEARCH_PYTHON` to the full Python executable path if needed.
 
 ## Tools
 
