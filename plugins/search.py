@@ -25,7 +25,8 @@ from .importer import (get_db_stats, ensure_schema, ImportDialog,
 from .qrscan_dialog import ScanQRDialog
 from .log_util import log_message
 from .inventory_backend import RemoteInventory, search as inventory_search
-from .part_metadata import identity, set_footprint
+from .part_metadata import identity, set_footprint, key as part_key
+from .footprint_picker import FootprintPicker
 
 
 class EditLocationDialog(wx.Dialog):
@@ -143,6 +144,7 @@ class SearchDialog(wx.Dialog):
         self.scanqr_btn.Bind(wx.EVT_BUTTON, self.on_scan_qr)
         self.settings_btn.Bind(wx.EVT_BUTTON, self.on_settings)
         self.result_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.on_item_click)
+        self.result_list.Bind(wx.EVT_LEFT_DCLICK,self.on_cell_double_click)
         self.result_list.Bind(wx.EVT_MOTION, self.on_result_motion)
         self.result_list.Bind(wx.EVT_LIST_ITEM_RIGHT_CLICK, self.on_result_right_click)
         self._row_meta = []  # dicts (rowid, import_id, source_file, supplier, location) aligned with list rows
@@ -165,6 +167,8 @@ class SearchDialog(wx.Dialog):
             (i for i, c in enumerate(self.columns) if c[0] == 'lcsc_part_number'), None)
         self.loc_col = next(
             (i for i, c in enumerate(self.columns) if c[0] == 'location'), None)
+        self.footprint_col = next(
+            (i for i,c in enumerate(self.columns) if c[0]=='footprint'),None)
 
     def _remote(self):
         return self.options.get("db_mode") == "remote"
@@ -245,6 +249,19 @@ class SearchDialog(wx.Dialog):
         return os.path.join(user_docs, default_db_relpath)
 
     # ----- Events ----------------------------------------------------------
+
+    def on_cell_double_click(self,event):
+        if self.footprint_col is not None and hasattr(self.result_list,'HitTestSubItem'):
+            try:
+                row,_flags,col=self.result_list.HitTestSubItem(event.GetPosition())
+            except (AttributeError,NotImplementedError):
+                event.Skip()
+                return
+            if col==self.footprint_col and 0<=row<len(self._row_meta):
+                if not self._remote() and all(self._row_meta[row]['identity']):
+                    self.on_edit_footprint(row)
+                return
+        event.Skip()
 
     def on_item_click(self, event):
         """Open the supplier search page (LCSC or DigiKey) for the part."""
@@ -327,6 +344,7 @@ class SearchDialog(wx.Dialog):
                 'location_id': values.get('location_id'),
                 'order_qty': values.get('order_qty'),
                 'part_number': values.get('lcsc_part_number'),
+                'package': values.get('package') or '',
                 'identity': identity(values.get('supplier'),values.get('lcsc_part_number'),
                                      values.get('manufacture_part_number'),values.get('manufacturer')),
                 'footprint': values.get('footprint') or '',
@@ -413,23 +431,29 @@ class SearchDialog(wx.Dialog):
         if self._remote():
             return
         meta=self._row_meta[item_index]
-        dlg=wx.TextEntryDialog(self,
-            "Enter a verified KiCad Library:Footprint ID.\n"
-            "This applies to every lot of the exact supplier part.\n"
-            "Blank clears the assignment (review required).",
-            "Edit Footprint",meta['footprint'])
+        dlg=FootprintPicker(self,self.get_database_path(),meta)
         try:
             if dlg.ShowModal()!=wx.ID_OK:
                 return
             value=dlg.GetValue()
         finally:
             dlg.Destroy()
+        if value==meta['footprint']:
+            return  # Opening and accepting an unchanged candidate is not a write.
         try:
             set_footprint(self.get_database_path(),meta['rowid'],meta['identity'],value)
         except Exception as exc:
             wx.MessageBox(str(exc),"Edit Footprint",wx.OK | wx.ICON_ERROR)
             return
-        self.on_search(None)
+        # Keep the user's results and update all visible lots of the same part.
+        for index,row in enumerate(self._row_meta):
+            if part_key(row['identity'])==part_key(meta['identity']):
+                row['footprint']=value
+                row['footprint_status']='manual_verified' if value else 'review'
+                row['footprint_evidence']='User verified assignment' if value else 'User cleared assignment'
+                row['footprint_candidate']=''
+                if self.footprint_col is not None:
+                    self.result_list.SetItem(index,self.footprint_col,value)
 
     def on_split_quantity(self, item_index):
         """Create a separately locatable lot without adding purchased stock."""

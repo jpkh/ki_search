@@ -78,6 +78,24 @@ class StandaloneTest(unittest.TestCase):
                 self.assertEqual(sorted(r['order_qty'] for r in dialog._row_meta),
                                  [1000,10000])
                 self.assertEqual({row['footprint'] for row in dialog._row_meta},{'Resistor_SMD:R_0402_1005Metric'})
+                # Invoke the real edit handler with a selected footprint; all
+                # visible lots update immediately without losing the search.
+                old_picker=ui.FootprintPicker
+                class FakePicker:
+                    def __init__(self,*args): pass
+                    def ShowModal(self): return wx.ID_OK
+                    def GetValue(self): return 'Resistor_SMD:R_0402_1005Metric_HandSolder'
+                    def Destroy(self): pass
+                ui.FootprintPicker=FakePicker
+                try:
+                    dialog.on_edit_footprint(0)
+                finally:
+                    ui.FootprintPicker=old_picker
+                self.assertEqual(dialog.result_list.GetItemCount(),2)
+                self.assertEqual({row['footprint'] for row in dialog._row_meta},
+                                 {'Resistor_SMD:R_0402_1005Metric_HandSolder'})
+                self.assertEqual({dialog.result_list.GetItemText(i,4) for i in range(2)},
+                                 {'Resistor_SMD:R_0402_1005Metric_HandSolder'})
                 wx.YieldIfNeeded()
             finally:
                 dialog.Destroy()

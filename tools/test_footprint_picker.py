@@ -1,0 +1,62 @@
+"""Regression tests for the footprint picker and native-library discovery."""
+import importlib.util
+import pathlib
+import tempfile
+import unittest
+import sys
+import wx
+
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+spec=importlib.util.spec_from_file_location('picker_launcher',ROOT/'tools'/'ki-search.py')
+launcher=importlib.util.module_from_spec(spec);spec.loader.exec_module(launcher)
+ui=launcher.load_ui(ROOT/'tools'/'unused-picker-settings.json')
+library=sys.modules[launcher.PACKAGE+'.footprint_library']
+picker=sys.modules[launcher.PACKAGE+'.footprint_picker']
+
+
+class PickerTest(unittest.TestCase):
+    def test_library_tables_and_filter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            custom=root/'Custom Space.pretty';custom.mkdir()
+            (custom/'A.kicad_mod').write_text('fixture')
+            (custom/'B.kicad_mod').write_text('fixture')
+            nested=root/'nested';nested.write_text(
+                '(fp_lib_table (lib (name "My Alias")(type "KiCad")(uri "\${TEST_DIR}/Custom Space.pretty")))'.replace('\\$','$'),
+                encoding='utf-8')
+            table=root/'fp-lib-table'
+            table.write_text('(fp_lib_table (lib(name "Nested")(type "Table")(uri "nested"))'
+              '(lib(name "Ignored")(type "KiCad")(uri "Custom Space.pretty")(disabled))'
+              '(lib(name "Network")(type "KiCad")(uri "//server/sensitive.pretty")))')
+            libs=library.read_libraries(table,{'TEST_DIR':str(root)})
+            self.assertEqual(libs,{'My Alias':custom})
+            selected,n=library.filter_choices(['My Alias:B'],['My Alias:A','My Alias:B','Other:C'],'my alias',1)
+            self.assertEqual(selected,['My Alias:B'])
+            self.assertEqual(n,2)
+
+    def test_native_picker_preselection_filter_and_confirmation(self):
+        app=wx.App(False)
+        meta={'identity':('LCSC','C_TEST','MPN','Maker'),'package':'0402',
+              'footprint':'Resistor_SMD:R_0402_1005Metric',
+              'footprint_candidate':'Resistor_SMD:R_0402_1005Metric_HandSolder'}
+        known=[meta['footprint']]
+        installed=[meta['footprint_candidate'],'Capacitor_SMD:C_0603_1608Metric']
+        dlg=picker.FootprintPicker(None,'unused.db',meta,installed=installed,known=known)
+        try:
+            self.assertEqual(dlg.chosen.GetValue(),meta['footprint'])
+            self.assertEqual(dlg.listbox.GetStringSelection(),meta['footprint'])
+            dlg.filter.SetValue('handsolder')
+            dlg._refresh(None)
+            self.assertEqual(dlg.listbox.GetCount(),1)
+            dlg.listbox.SetSelection(0)
+            dlg._select(None)
+            self.assertEqual(dlg.chosen.GetValue(),meta['footprint_candidate'])
+            wx.CallAfter(dlg._accept,None)
+            self.assertEqual(dlg.ShowModal(),wx.ID_OK)
+            self.assertEqual(dlg.GetValue(),meta['footprint_candidate'])
+        finally:
+            dlg.Destroy()
+            wx.YieldIfNeeded()
+            app.Destroy()
+
+if __name__=='__main__':unittest.main()

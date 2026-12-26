@@ -75,8 +75,13 @@ work.
 ## Footprint metadata
 
 A searchable Footprint column shows the full KiCad library/footprint ID for
-known standard packages and manually verified assignments. Right-click a
-row to copy or edit the ID; all lots of the same supplier PN, manufacturer
+known standard packages and manually verified assignments. Double-click the
+Footprint cell or right-click Edit Footprint to open a searchable picker of
+used and locally configured KiCad footprints (global libraries, including
+custom native libraries). Filter by package/name, preselect the current ID,
+select an unverified candidate explicitly, paste an exact ID, or clear it.
+Only confirmation changes the mapping, and unchanged OK is a no-op. Right-click
+also copies the full ID; all lots of the same supplier PN, manufacturer
 and MPN share the mapping. Uncertain supplier CAD candidates stay review-only
 (blank assigned footprint), with evidence in the tooltip. No purchase-table
 columns are changed. Settings can hide the new column.
