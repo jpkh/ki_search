@@ -34,6 +34,26 @@ class PickerTest(unittest.TestCase):
             self.assertEqual(selected,['My Alias:B'])
             self.assertEqual(n,2)
 
+    def test_compact_suggestions_and_prefix_search(self):
+        used=['Resistor_SMD:R_0402_1005Metric','Capacitor_SMD:C_0603_1608Metric']
+        allfp=used+['Resistor_SMD:R_0402_1005Metric_Alternate{}'.format(i) for i in range(80)]
+        allfp+=['Capacitor_SMD:C_0402_1005Metric_Alternate{}'.format(i) for i in range(80)]
+        allfp+=['Button_Switch_SMD:SW_Push_Example','Package_TO_SOT_SMD:SOT-23','Package_TO_SOT_SMD:SOT-23-5',
+                'Resistor_SMD:R_01005_0402Metric','Package_SO:SOIC-8_3.9x4.9mm_P1.27mm']
+        choices=library.suggested_footprints('0402','0402 Chip Resistors',used,allfp)
+        self.assertEqual(len(choices),26)
+        self.assertEqual(choices[0],used[0])
+        self.assertNotIn('Capacitor_SMD:C_0402_1005Metric_Alternate0',choices)
+        self.assertNotIn('Button_Switch_SMD:SW_Push_Example',choices)
+        self.assertNotIn('Resistor_SMD:R_01005_0402Metric',choices)
+        self.assertEqual(library.suggested_footprints('SOIC-8','IC',[],allfp),
+                         ['Package_SO:SOIC-8_3.9x4.9mm_P1.27mm'])
+        sot=library.suggested_footprints('SOT-23','Transistor',[],allfp)
+        self.assertEqual(sot,['Package_TO_SOT_SMD:SOT-23'])
+        prefix,n=library.filter_choices(['Other:ABc','Other:Cat'],['Other:Button'],'b')
+        self.assertEqual(prefix,['Other:Button','Other:ABc'])
+        self.assertEqual(n,2)
+
     def test_native_picker_preselection_filter_and_confirmation(self):
         app=wx.App(False)
         meta={'identity':('LCSC','C_TEST','MPN','Maker'),'package':'0402',

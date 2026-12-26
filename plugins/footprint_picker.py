@@ -2,7 +2,8 @@
 import threading
 import wx
 
-from .footprint_library import known_footprints,installed_footprint_ids,filter_choices
+from .footprint_library import (known_footprints,installed_footprint_ids,
+                                 filter_choices,suggested_footprints)
 from .part_metadata import validate_footprint
 
 
@@ -19,6 +20,9 @@ class FootprintPicker(wx.Dialog):
         v=wx.BoxSizer(wx.VERTICAL)
         part=meta.get('identity',('','','',''))
         pkg=meta.get('package') or ''
+        self.package=pkg
+        self.description=meta.get('description') or ''
+        self.suggested=suggested_footprints(self.package,self.description,self.known,self.installed)
         v.Add(wx.StaticText(p,label='{}  |  {}  |  Package: {}'.format(
             part[1],part[2],pkg or 'unknown')),flag=wx.EXPAND|wx.ALL,border=10)
         v.Add(wx.StaticText(p,label='Current: '+(self.current or '(unassigned)')),
@@ -34,9 +38,10 @@ class FootprintPicker(wx.Dialog):
             v.Add(row,flag=wx.EXPAND|wx.LEFT|wx.RIGHT|wx.BOTTOM,border=10)
         row=wx.BoxSizer(wx.HORIZONTAL)
         row.Add(wx.StaticText(p,label='Filter:'),flag=wx.ALIGN_CENTER_VERTICAL|wx.RIGHT,border=6)
-        self.filter=wx.TextCtrl(p,value=pkg,style=wx.TE_PROCESS_ENTER)
+        self.filter=wx.TextCtrl(p,value='',style=wx.TE_PROCESS_ENTER)
+        self.filter.SetHint('Type to filter by name or package')
         row.Add(self.filter,1,wx.RIGHT,5)
-        self.scope=wx.Choice(p,choices=['All installed + used','Used footprints'])
+        self.scope=wx.Choice(p,choices=['Suggested + used','Used footprints','All libraries'])
         self.scope.SetSelection(0)
         row.Add(self.scope)
         v.Add(row,flag=wx.EXPAND|wx.LEFT|wx.RIGHT|wx.BOTTOM,border=10)
@@ -82,14 +87,21 @@ class FootprintPicker(wx.Dialog):
                 try:
                     if self.IsBeingDeleted(): return
                     self.known=used;self.installed=available;self.loading=False
+                    self.suggested=suggested_footprints(self.package,self.description,self.known,self.installed)
                     self._refresh(None)
                 except RuntimeError:
                     pass
             threading.Thread(target=worker,daemon=True).start()
 
     def _refresh(self,event):
-        first=[x for x in (self.current,self.candidate) if x]+self.known
-        source=self.installed if self.scope.GetSelection()==0 else []
+        first=[x for x in (self.current,self.candidate) if x]
+        scope=self.scope.GetSelection()
+        if scope==0:
+            source=self.suggested
+        elif scope==1:
+            source=self.known
+        else:
+            source=self.known+self.installed
         ids,total=filter_choices(first,source,self.filter.GetValue())
         self.listbox.Set(ids)
         if self.chosen.GetValue() in ids:
@@ -97,6 +109,7 @@ class FootprintPicker(wx.Dialog):
         message='{} of {} matches'.format(len(ids),total)
         if self.loading: message+=' | Loading library names...'
         elif total>len(ids): message+=' | Narrow the filter'
+        elif scope==0 and not ids: message+=' | Try All libraries'
         self.count.SetLabel(message)
 
     def _select(self,event):

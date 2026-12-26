@@ -8,12 +8,15 @@ import pathlib
 import re
 import sqlite3
 import sys
+import threading
 from contextlib import closing
 
 from .part_metadata import has_metadata
 
 TOKENS=re.compile(r'"(?:\\.|[^"\\])*"|[()]|[^\s()]+')
 VAR=re.compile(r'\$\{([^}]+)\}')
+_INDEX_LOCK=threading.Lock()
+_INDEX_CACHE=None
 
 
 def _tree(text):
@@ -124,15 +127,30 @@ def installed_footprint_ids():
     libs=read_libraries(table,variables) if table else {}
     if not libs and roots:
         libs={p.stem:p for p in (roots[0]/'footprints').glob('*.pretty')}
-    out=set()
-    for name,folder in libs.items():
+    # Cache only names in memory. Directory timestamps and configured paths
+    # invalidate the cache automatically when footprints are added/removed.
+    signature=[]
+    for name,folder in sorted(libs.items()):
         try:
-            for path in folder.glob('*.kicad_mod'):
-                if path.is_file():
-                    out.add(name+':'+path.stem)
+            signature.append((name,str(folder),folder.stat().st_mtime_ns))
         except OSError:
-            pass
-    return sorted(out,key=str.casefold)
+            signature.append((name,str(folder),None))
+    signature=tuple(signature)
+    global _INDEX_CACHE
+    with _INDEX_LOCK:
+        if _INDEX_CACHE is not None and _INDEX_CACHE[0]==signature:
+            return list(_INDEX_CACHE[1])
+        out=set()
+        for name,folder in libs.items():
+            try:
+                for path in folder.glob('*.kicad_mod'):
+                    if path.is_file():
+                        out.add(name+':'+path.stem)
+            except OSError:
+                pass
+        result=tuple(sorted(out,key=str.casefold))
+        _INDEX_CACHE=(signature,result)
+        return list(result)
 
 
 def known_footprints(db_path):
@@ -145,9 +163,72 @@ def known_footprints(db_path):
     return [r[0] for r in rows]
 
 
-def filter_choices(known,installed,query,limit=500):
-    """Known IDs first; all words must match. Truncate exceptionally large lists."""
+def _package_match(fp,package,description=''):
+    """Name-based suggestion only; does not validate any land pattern."""
+    package=(package or '').strip()
+    if not package: return False
+    lib,_,name=fp.partition(':')
+    if re.fullmatch(r'\d{4}',package):
+        # Match the imperial size in the native name, not the metric
+        # suffix (e.g. R_01005_0402Metric is NOT a 0402 imperial part).
+        sizes=dict(zip(('0201','0402','0603','0805','1206','1210','2010','2512'),
+                       ('0603','1005','1608','2012','3216','3225','5025','6332')))
+        metric=sizes.get(package)
+        if not metric: return False
+        prefixes={'Resistor_SMD':'R','Capacitor_SMD':'C','Inductor_SMD':'L',
+                  'LED_SMD':'LED','Diode_SMD':'D','Fuse':'Fuse'}
+        prefix=prefixes.get(lib)
+        if not prefix or not re.match(r'^'+prefix+'_'+package+'_'+metric+r'Metric(?:_|$)',name,re.I):
+            return False
+        families=[
+            (r'\b(?:MLCC|ceramic capacitors?|capacitors?)\b','Capacitor_SMD'),
+            (r'\bresistors?\b','Resistor_SMD'),
+            (r'\b(?:inductors?|ferrite beads?)\b','Inductor_SMD'),
+            (r'\b(?:LEDs?|light emitting diodes?)\b','LED_SMD'),
+        ]
+        for pattern,family in families:
+            if re.search(pattern,description or '',re.I):
+                return lib==family
+        return True
+    # Strip dimensions in parentheses; match the normalized family and pins.
+    base=re.sub(r'\([^)]*\)','',package).strip()
+    tokens=re.findall(r'[A-Za-z]+|[0-9]+',base)
+    wanted=''.join(tokens).casefold()
+    if len(wanted)<3: return False
+    pattern=r'(?<![A-Za-z0-9])'+r'[-_ ]?'.join(map(re.escape,tokens))+r'(?![A-Za-z0-9])'
+    if not re.search(pattern,name,re.I): return False
+    # Plain SOT-23 is not a suggestion for numbered SOT-23 variants.
+    if wanted=='sot23' and re.search(r'SOT[-_ ]?23[-_ ]?\d',name,re.I):
+        return False
+    return True
+
+
+def suggested_footprints(package,description,known,installed,limit=24):
+    """Small package-matching shortlist followed by familiar used IDs."""
+    used=list(dict.fromkeys(known))
+    matches=[fp for fp in used if _package_match(fp,package,description)]
+    fresh=[fp for fp in installed if fp not in used
+           and _package_match(fp,package,description)]
+    # Select plain standard land patterns before hand-solder, thermal-pad,
+    # optional variant and other long alternate names.
+    fresh.sort(key=lambda fp: (any(t in fp.lower() for t in
+                 ('handsolder','hand_solder','thermal','thermalvias')) or bool(re.search(r'[-_]N\d+',fp,re.I)),
+                 len(fp.partition(':')[2]),fp.casefold()))
+    return list(dict.fromkeys(matches+fresh[:limit]+used))
+
+
+def filter_choices(known,installed,query,limit=100):
+    """Instant word search. Prefix matches first, then substring matches."""
     terms=query.casefold().split()
     ids=list(dict.fromkeys(list(known)+list(installed)))
     matches=[fp for fp in ids if all(t in fp.casefold() for t in terms)]
+    if terms:
+        word=terms[0]
+        def rank(fp):
+            lib,_,name=fp.casefold().partition(':')
+            if name==word: return 0
+            if name.startswith(word): return 1
+            if lib.startswith(word): return 2
+            return 3
+        matches.sort(key=rank)
     return matches[:limit],len(matches)

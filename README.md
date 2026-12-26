@@ -78,7 +78,10 @@ A searchable Footprint column shows the full KiCad library/footprint ID for
 known standard packages and manually verified assignments. Double-click the
 Footprint cell or right-click Edit Footprint to open a searchable picker of
 used and locally configured KiCad footprints (global libraries, including
-custom native libraries). Filter by package/name, preselect the current ID,
+custom native libraries). The default shortlist contains used IDs and up to
+24 package-name suggestions; All libraries is explicit. Filter instantly,
+with prefix matches before substring matches. Library names are cached only
+in memory and invalidated by directory changes. Preselect the current ID,
 select an unverified candidate explicitly, paste an exact ID, or clear it.
 Only confirmation changes the mapping, and unchanged OK is a no-op. Right-click
 also copies the full ID; all lots of the same supplier PN, manufacturer

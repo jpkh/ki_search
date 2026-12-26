@@ -345,6 +345,7 @@ class SearchDialog(wx.Dialog):
                 'order_qty': values.get('order_qty'),
                 'part_number': values.get('lcsc_part_number'),
                 'package': values.get('package') or '',
+                'description': values.get('description') or '',
                 'identity': identity(values.get('supplier'),values.get('lcsc_part_number'),
                                      values.get('manufacture_part_number'),values.get('manufacturer')),
                 'footprint': values.get('footprint') or '',
