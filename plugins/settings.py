@@ -15,8 +15,10 @@
 import json
 import os
 import wx
+import threading
 
 from .config import settingsFileName, COLUMNS
+from .inventory_backend import RemoteInventory, validate_url
 from .importer import (get_locations, add_location, update_location,
                        set_location_disabled)
 
@@ -39,6 +41,9 @@ def get_settings_file_path():
 DEFAULT_OPTIONS = {
     'active_columns': [c[0] for c in COLUMNS],
     'db_path': '',
+    'db_mode': 'local',
+    'remote_url': '',
+    'remote_private_http': False,
     'show_source_tooltip': True,
 }
 
@@ -58,6 +63,9 @@ def load_options():
     active = [k for k in options.get('active_columns', []) if k in valid]
     options['active_columns'] = active if active else valid
     options['db_path'] = (options.get('db_path') or '').strip()
+    options['db_mode'] = ('remote' if options.get('db_mode') == 'remote' else 'local')
+    options['remote_url'] = (options.get('remote_url') or '').strip()
+    options['remote_private_http'] = bool(options.get('remote_private_http', False))
     options['show_source_tooltip'] = bool(options.get('show_source_tooltip', True))
     return options
 
@@ -89,6 +97,10 @@ class SettingsDialog(wx.Dialog):
             self.column_checks[key] = cb
             columns_box.Add(cb, flag=wx.LEFT | wx.RIGHT, border=20)
 
+        columns_box.Add(wx.StaticText(self, label="Database source:"), flag=wx.ALL, border=10)
+        self.db_mode_choice = wx.Choice(self, choices=["Local SQLite file", "Remote inventory API (read-only preview)"])
+        self.db_mode_choice.SetSelection(1 if options.get("db_mode") == "remote" else 0)
+        columns_box.Add(self.db_mode_choice, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=10)
         columns_box.Add(wx.StaticText(self, label="Database folder (components.db is created inside;\nempty = Documents/KiCad/ki-search):"),
                         flag=wx.ALL, border=10)
         self.db_path_ctrl = wx.DirPickerCtrl(self, message="Choose the database folder")
@@ -100,6 +112,21 @@ class SettingsDialog(wx.Dialog):
             self.db_path_ctrl.GetTextCtrl().SetValue('')
         columns_box.Add(self.db_path_ctrl,
                         flag=wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
+
+        columns_box.Add(wx.StaticText(self, label="Remote API base URL:"), flag=wx.LEFT | wx.RIGHT | wx.TOP, border=10)
+        self.remote_url_ctrl = wx.TextCtrl(self, value=options.get("remote_url", ""))
+        self.remote_url_ctrl.SetToolTip("Development example: http://127.0.0.1:18766")
+        columns_box.Add(self.remote_url_ctrl, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=10)
+        self.remote_http_check = wx.CheckBox(self, label="Allow HTTP over a trusted private network")
+        self.remote_http_check.SetValue(bool(options.get("remote_private_http", False)))
+        columns_box.Add(self.remote_http_check, flag=wx.LEFT | wx.TOP, border=10)
+        self.remote_test = wx.Button(self, label="Test Connection")
+        columns_box.Add(self.remote_test, flag=wx.LEFT | wx.TOP, border=10)
+        self.remote_status = wx.StaticText(self, label="Token: KI_SEARCH_REMOTE_TOKEN environment variable")
+        columns_box.Add(self.remote_status, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
+        self.db_mode_choice.Bind(wx.EVT_CHOICE, self._mode_changed)
+        self.remote_test.Bind(wx.EVT_BUTTON, self._test_remote)
+        self.Bind(wx.EVT_BUTTON, self._validate_ok, id=wx.ID_OK)
 
         self.show_tooltip_check = wx.CheckBox(self, label='Show source CSV file name in row tooltips')
         self.show_tooltip_check.SetValue(bool(options.get('show_source_tooltip', True)))
@@ -119,7 +146,58 @@ class SettingsDialog(wx.Dialog):
         self.SetMinSize(self.GetSize())
         self.Centre(wx.BOTH)
 
-        self._refresh_locations()
+        self._mode_changed(None)
+
+    def _mode_changed(self, event):
+        remote = self.db_mode_choice.GetSelection() == 1
+        self.db_path_ctrl.Enable(not remote)
+        for control in (self.remote_url_ctrl,self.remote_http_check,self.remote_test):
+            control.Enable(remote)
+        for control in (self.loc_list,self.loc_code_ctrl,self.loc_name_ctrl,
+                        self.loc_upd_btn,self.loc_add_btn,self.loc_dien_btn):
+            control.Enable(not remote)
+        if remote:
+            self._loc_rows = []
+            self.loc_list.Clear()
+            self._clear_loc_fields()
+        else:
+            if os.path.isfile(self.db_path):
+                self._refresh_locations()
+            else:
+                self._loc_rows = []
+                self.loc_list.Clear()
+                self._clear_loc_fields()
+
+    def _validate_ok(self, event):
+        if self.db_mode_choice.GetSelection() == 1:
+            try:
+                validate_url(self.remote_url_ctrl.GetValue(),self.remote_http_check.GetValue())
+            except ValueError as exc:
+                wx.MessageBox(str(exc), "Remote inventory", wx.OK | wx.ICON_WARNING)
+                return
+        self.EndModal(wx.ID_OK)
+
+    def _test_remote(self, event):
+        url = self.remote_url_ctrl.GetValue()
+        allow_http = self.remote_http_check.GetValue()
+        self.remote_test.Disable()
+        self.remote_status.SetLabel("Checking connection...")
+        def worker():
+            try:
+                obj = RemoteInventory(url, allow_http).status()
+                message = "Connected: {} lots (read only)".format(obj["total"])
+            except Exception as exc:
+                message = str(exc)
+            wx.CallAfter(done, message)
+        def done(message):
+            try:
+                if self.IsBeingDeleted():
+                    return
+                self.remote_status.SetLabel(message)
+                self.remote_test.Enable(self.db_mode_choice.GetSelection() == 1)
+            except RuntimeError:
+                pass
+        threading.Thread(target=worker, daemon=True).start()
 
     # ----- Storage locations editor --------------------------------------
 
@@ -127,36 +205,36 @@ class SettingsDialog(wx.Dialog):
         box = wx.StaticBox(self, label="Storage locations")
         sizer = wx.StaticBoxSizer(box, wx.VERTICAL)
 
-        self.loc_list = wx.ListBox(self, size=(220, 250))
+        self.loc_list = wx.ListBox(box, size=(220, 250))
         sizer.Add(self.loc_list, proportion=1, flag=wx.EXPAND | wx.ALL, border=10)
 
         fields = wx.GridSizer(3, 2, 5, 5)
-        fields.Add(wx.StaticText(self, label="UID:"),
+        fields.Add(wx.StaticText(box, label="UID:"),
                    flag=wx.ALIGN_CENTER_VERTICAL)
-        self.loc_uid_ctrl = wx.TextCtrl(self)
+        self.loc_uid_ctrl = wx.TextCtrl(box)
         self.loc_uid_ctrl.SetEditable(False)
         fields.Add(self.loc_uid_ctrl, flag=wx.EXPAND)
-        fields.Add(wx.StaticText(self, label="CODE:"),
+        fields.Add(wx.StaticText(box, label="CODE:"),
                    flag=wx.ALIGN_CENTER_VERTICAL)
-        self.loc_code_ctrl = wx.TextCtrl(self)
+        self.loc_code_ctrl = wx.TextCtrl(box)
         fields.Add(self.loc_code_ctrl, flag=wx.EXPAND)
-        fields.Add(wx.StaticText(self, label="NAME:"),
+        fields.Add(wx.StaticText(box, label="NAME:"),
                    flag=wx.ALIGN_CENTER_VERTICAL)
-        self.loc_name_ctrl = wx.TextCtrl(self)
+        self.loc_name_ctrl = wx.TextCtrl(box)
         fields.Add(self.loc_name_ctrl, flag=wx.EXPAND)
         sizer.Add(fields, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=10)
 
         btn_row = wx.BoxSizer(wx.HORIZONTAL)
-        self.loc_upd_btn = wx.Button(self, label="UPD")
-        self.loc_add_btn = wx.Button(self, label="Add")
-        self.loc_dien_btn = wx.Button(self, label="DI")
+        self.loc_upd_btn = wx.Button(box, label="UPD")
+        self.loc_add_btn = wx.Button(box, label="Add")
+        self.loc_dien_btn = wx.Button(box, label="DI")
         btn_row.Add(self.loc_upd_btn, flag=wx.RIGHT, border=5)
         btn_row.Add(self.loc_add_btn, flag=wx.RIGHT, border=5)
         btn_row.Add(self.loc_dien_btn)
         sizer.Add(btn_row, flag=wx.LEFT | wx.RIGHT | wx.TOP, border=10)
 
         note = wx.StaticText(
-            self,
+            box,
             label="Disabled locations stay listed after the\n"
                   "active ones and cannot be newly assigned;\n"
                   "existing rows keep them. UPD saves CODE\n"
@@ -273,5 +351,8 @@ class SettingsDialog(wx.Dialog):
         return {
             'active_columns': active,
             'db_path': db_path,
+            'db_mode': 'remote' if self.db_mode_choice.GetSelection() == 1 else 'local',
+            'remote_url': self.remote_url_ctrl.GetValue().strip(),
+            'remote_private_http': self.remote_http_check.GetValue(),
             'show_source_tooltip': self.show_tooltip_check.GetValue(),
         }

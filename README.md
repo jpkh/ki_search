@@ -54,6 +54,24 @@ came from through an internal import number (not shown in the UI);
 re-importing the same file — even renamed — is rejected. Prices keep their
 currency: `€` in the price fields is treated as EUR, anything else as USD.
 
+## Remote inventory preview (development)
+
+Settings offers Local SQLite (the default, preserving the existing path) or
+Remote inventory API (read-only preview). Test Connection checks the API version,
+authentication and database. Remote mode performs inventory search and status
+against the server; CSV import, location edits, lot splitting and QR writes
+are disabled. A connection failure never switches to local mode automatically.
+
+The read-only development server is separate from KiCad's HTTP symbol library.
+Run `tools/inventory-server.py --db <snapshot file>` with
+`KI_SEARCH_REMOTE_TOKEN` set in both server and client environments; use
+`http://127.0.0.1:18766` in Settings. It binds to loopback only. No live database
+migration or server deployment is included. Remote HTTP for private IPs must be
+explicitly enabled and is intended for a trusted private tunnel; use HTTPS
+otherwise. The API does not expose a SQL execution endpoint. A transactional
+write API, authentication/deployment and offline-backup workflow remain future
+work.
+
 ## Database
 
 The plugin expects a SQLite database at:

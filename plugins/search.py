@@ -13,7 +13,7 @@
 ##########################################################
 
 import os
-import sqlite3
+import threading
 import wx
 import wx.adv
 import webbrowser
@@ -24,6 +24,7 @@ from .importer import (get_db_stats, ensure_schema, ImportDialog,
                        set_component_location, get_locations, split_component_lot)
 from .qrscan_dialog import ScanQRDialog
 from .log_util import log_message
+from .inventory_backend import RemoteInventory, search as inventory_search
 
 
 class EditLocationDialog(wx.Dialog):
@@ -77,6 +78,7 @@ class SearchDialog(wx.Dialog):
         title = "Search Components  Ki-Search V{}".format(plugin_version)
         super().__init__(parent, title=title, size=(1200, 420))
         self.options = load_options()
+        self._remote_epoch = 0
         # Last used storage location; offers a one-click "Add to <code>"
         # entry in the row context menu. Persisted across sessions.
         self._last_location_id = self.options.get('last_location') or None
@@ -163,7 +165,43 @@ class SearchDialog(wx.Dialog):
         self.loc_col = next(
             (i for i, c in enumerate(self.columns) if c[0] == 'location'), None)
 
+    def _remote(self):
+        return self.options.get("db_mode") == "remote"
+
+    def _remote_call(self, operation, done):
+        epoch = self._remote_epoch
+        url = self.options.get("remote_url", "")
+        allow_http = self.options.get("remote_private_http", False)
+        def worker():
+            try:
+                result = operation(RemoteInventory(url, allow_http))
+                error = None
+            except Exception as exc:
+                result, error = None, str(exc)
+            wx.CallAfter(finished, result, error)
+        def finished(result,error):
+            try:
+                if not self.IsBeingDeleted() and epoch == self._remote_epoch and self._remote():
+                    done(result,error)
+            except RuntimeError:
+                pass
+        threading.Thread(target=worker, daemon=True).start()
+
     def _refresh_info(self):
+        remote = self._remote()
+        self.import_btn.Enable(not remote)
+        self.scanqr_btn.Enable(not remote)
+        self.search_btn.Enable(True)
+        if remote:
+            self.info_label.SetLabel("Remote inventory | Connecting... | Read only")
+            def done(stats,error):
+                if error:
+                    self.info_label.SetLabel("Remote inventory | Offline: " + error)
+                else:
+                    self.info_label.SetLabel("Remote inventory | {} lots | Read only | Last update: {}".format(stats["total"],stats.get("last_update") or "unknown"))
+                self.Layout()
+            self._remote_call(lambda client: client.status(),done)
+            return
         db_path = self.get_database_path()
         stats = get_db_stats(db_path)
         if not stats['exists']:
@@ -234,16 +272,30 @@ class SearchDialog(wx.Dialog):
         search_term = self.search_ctrl.GetValue().strip()
         self.result_list.DeleteAllItems()
         self._row_meta = []
+        if self._remote() and not self.search_btn.IsEnabled():
+            return
 
         if not search_term:
             wx.MessageBox("Please enter a search term", "Warning", wx.OK | wx.ICON_WARNING)
             return
 
+        if self._remote():
+            self.search_btn.Disable()
+            def done(results,error):
+                self.search_btn.Enable()
+                if error:
+                    wx.MessageBox(error, "Remote inventory", wx.OK | wx.ICON_ERROR)
+                    return
+                self._render_results(results)
+            self._remote_call(lambda client: client.search(search_term),done)
+            return
         db_path = self.get_database_path()
         if not self._ensure_database(db_path):
             return
         results = self.search_database(db_path, search_term)
+        self._render_results(results)
 
+    def _render_results(self, results):
         if not results:
             wx.MessageBox("No results found.", "Info", wx.OK | wx.ICON_INFORMATION)
             return
@@ -301,6 +353,8 @@ class SearchDialog(wx.Dialog):
         item_index = event.GetIndex()
         if not (0 <= item_index < len(self._row_meta)):
             return
+        if self._remote():
+            return  # No local database writes while connected to a remote preview.
         menu = wx.Menu()
         edit_item = menu.Append(wx.ID_ANY, "Edit Location…")
         self.Bind(wx.EVT_MENU,
@@ -323,6 +377,8 @@ class SearchDialog(wx.Dialog):
 
     def on_split_quantity(self, item_index):
         """Create a separately locatable lot without adding purchased stock."""
+        if self._remote():
+            return
         if not (0 <= item_index < len(self._row_meta)):
             return
         meta = self._row_meta[item_index]
@@ -357,6 +413,8 @@ class SearchDialog(wx.Dialog):
 
     def on_edit_location(self, item_index):
         """Open the small location picker and persist the choice to the DB."""
+        if self._remote():
+            return
         meta = self._row_meta[item_index]
         if meta.get('rowid') is None:
             wx.MessageBox("This row has no database id; cannot edit its location.",
@@ -376,11 +434,15 @@ class SearchDialog(wx.Dialog):
 
     def on_quick_add_location(self, item_index):
         """Assign the last used location without opening the picker."""
+        if self._remote():
+            return
         self._apply_location(item_index, self._last_location_id)
         self._remember_location(self._last_location_id)
 
     def _apply_location(self, item_index, location_id):
         """Write location_id for the row and update the visible LOC cell."""
+        if self._remote():
+            return
         meta = self._row_meta[item_index]
         if meta.get('rowid') is None:
             wx.MessageBox("This row has no database id; cannot edit its location.",
@@ -407,6 +469,8 @@ class SearchDialog(wx.Dialog):
         save_options(self.options)
 
     def on_import(self, event):
+        if self._remote():
+            return
         dlg = ImportDialog(self, self.get_database_path())
         if dlg.ShowModal() == wx.ID_OK:
             self._refresh_info()
@@ -414,6 +478,8 @@ class SearchDialog(wx.Dialog):
 
     def on_scan_qr(self, event):
         """Open the Scan QR dialog for bag scanning against the DB."""
+        if self._remote():
+            return
         db_path = self.get_database_path()
         if not self._ensure_database(db_path):
             return
@@ -425,7 +491,13 @@ class SearchDialog(wx.Dialog):
     def on_settings(self, event):
         dlg = SettingsDialog(self, self.options, self.get_database_path())
         if dlg.ShowModal() == wx.ID_OK:
+            old_source = (self.options.get("db_mode"),self.options.get("db_path"),self.options.get("remote_url"))
+            self._remote_epoch += 1
             self.options.update(dlg.get_options())
+            self._row_meta = []
+            if old_source != (self.options.get("db_mode"),self.options.get("db_path"),self.options.get("remote_url")):
+                self._last_location_id = None
+                self.options.pop("last_location", None)
             save_options(self.options)
             self._rebuild_columns()
             self._refresh_info()
@@ -443,32 +515,7 @@ class SearchDialog(wx.Dialog):
             return []
 
         try:
-            conn = sqlite3.connect(db_path)
-            cursor = conn.cursor()
-
-            query = '''
-            SELECT c.rowid, c.lcsc_part_number, c.manufacture_part_number, c.manufacturer, c.package,
-                   c.description, c.order_qty, c.unit_price, c.order_price,
-                   COALESCE(l.code, c.location), c.location_id,
-                   c.import_id, i.file_name, i.supplier
-            FROM components c
-            LEFT JOIN imports i ON i.rowid = c.import_id
-            LEFT JOIN locations l ON l.id = c.location_id
-            WHERE c.lcsc_part_number LIKE ?
-            OR c.manufacture_part_number LIKE ?
-            OR c.manufacturer LIKE ?
-            OR c.package LIKE ?
-            OR c.description LIKE ?
-            OR CAST(c.order_qty AS TEXT) LIKE ?
-            OR CAST(c.unit_price AS TEXT) LIKE ?
-            OR CAST(c.order_price AS TEXT) LIKE ?
-            '''
-            search_value = "%{}%".format(
-                search_term.replace('*', '%').replace('?', '_'))
-            cursor.execute(query, [search_value] * 8)
-            results = cursor.fetchall()
-            conn.close()
-            return results
+            return inventory_search(db_path, search_term)
         except Exception as e:
             wx.MessageBox("Database error: {}".format(e), "Error", wx.OK | wx.ICON_ERROR)
             return []
