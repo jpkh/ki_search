@@ -15,9 +15,11 @@ from urllib.parse import urlencode, urlsplit, parse_qs
 from urllib.request import (Request, build_opener, ProxyHandler,
                             HTTPRedirectHandler)
 
-API_VERSION = 1
+from .part_metadata import SUPPLIER_SQL, has_metadata
+
+API_VERSION = 2
 TOKEN_ENV = 'KI_SEARCH_REMOTE_TOKEN'
-ROW_COUNT = 14
+ROW_COUNT = 18
 MAX_BODY = 8 * 1024 * 1024
 
 
@@ -38,20 +40,33 @@ def search(path, term):
     if not isinstance(term, str) or not term.strip() or len(term) > 256:
         raise ValueError('Enter a search term of 1-256 characters.')
     val = '%' + term.replace('*', '%').replace('?', '_') + '%'
-    # Keep the existing UI row order and add storage-code searching.
-    sql = """SELECT c.rowid,c.lcsc_part_number,c.manufacture_part_number,
-      c.manufacturer,c.package,c.description,c.order_qty,c.unit_price,
-      c.order_price,COALESCE(l.code,c.location),c.location_id,c.import_id,
-      i.file_name,COALESCE(i.supplier,c.supplier)
-      FROM components c LEFT JOIN imports i ON i.rowid=c.import_id
-      LEFT JOIN locations l ON l.id=c.location_id
-      WHERE c.lcsc_part_number LIKE ? OR c.manufacture_part_number LIKE ?
-      OR c.manufacturer LIKE ? OR c.package LIKE ? OR c.description LIKE ?
-      OR CAST(c.order_qty AS TEXT) LIKE ? OR CAST(c.unit_price AS TEXT) LIKE ?
-      OR CAST(c.order_price AS TEXT) LIKE ? OR COALESCE(l.code,c.location) LIKE ?
-      ORDER BY c.package COLLATE NOCASE,c.lcsc_part_number,c.rowid"""
+    # New metadata is optional on old/read-only databases.
     with closing(_connect(path)) as conn:
-        return conn.execute(sql, [val] * 9).fetchall()
+        has=has_metadata(conn)
+        assigned=("CASE WHEN m.footprint_status IN ('standard_package','manual_verified') "
+                  "THEN m.footprint ELSE '' END") if has else "''"
+        status="COALESCE(m.footprint_status,'')" if has else "''"
+        evidence="COALESCE(m.evidence,'')" if has else "''"
+        candidate=("CASE WHEN m.footprint_status='review' THEN m.footprint ELSE '' END") if has else "''"
+        join=("LEFT JOIN part_metadata m ON m.supplier="+SUPPLIER_SQL+
+              " AND m.supplier_part_number=TRIM(COALESCE(c.lcsc_part_number,''))"+
+              " AND m.mpn=TRIM(COALESCE(c.manufacture_part_number,''))"+
+              " AND m.manufacturer=TRIM(COALESCE(c.manufacturer,''))") if has else ""
+        sql = """SELECT c.rowid,c.lcsc_part_number,c.manufacture_part_number,
+          c.manufacturer,c.package,{assigned},c.description,c.order_qty,c.unit_price,
+          c.order_price,COALESCE(l.code,c.location),c.location_id,c.import_id,
+          i.file_name,{supplier},{status},{evidence},{candidate}
+          FROM components c LEFT JOIN imports i ON i.rowid=c.import_id
+          LEFT JOIN locations l ON l.id=c.location_id {join}
+          WHERE c.lcsc_part_number LIKE ? OR c.manufacture_part_number LIKE ?
+          OR c.manufacturer LIKE ? OR c.package LIKE ? OR c.description LIKE ?
+          OR CAST(c.order_qty AS TEXT) LIKE ? OR CAST(c.unit_price AS TEXT) LIKE ?
+          OR CAST(c.order_price AS TEXT) LIKE ? OR COALESCE(l.code,c.location) LIKE ?
+          OR {assigned} LIKE ?
+          ORDER BY c.package COLLATE NOCASE,c.lcsc_part_number,c.rowid""".format(
+              assigned=assigned,supplier=SUPPLIER_SQL,status=status,
+              evidence=evidence,candidate=candidate,join=join)
+        return conn.execute(sql, [val] * 10).fetchall()
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -89,7 +104,7 @@ class RemoteInventory:
             raise ValueError('Set the {} environment variable before connecting.'.format(TOKEN_ENV))
 
     def _get(self, path, query=None):
-        url = self.url + '/v1/' + path
+        url = self.url + '/v2/' + path
         if query:
             url += '?' + urlencode(query)
         req = Request(url, headers={'Authorization': 'Bearer ' + self.token,
@@ -132,7 +147,7 @@ def make_handler(db_path, token):
         def log_message(self, fmt, *args):
             pass  # Do not log search terms or auth.
         def _json(self, code, payload):
-            payload['api_version'] = API_VERSION
+            payload['api_version'] = 1 if self.path.startswith('/v1/') else API_VERSION
             data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
             self.send_response(code)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -147,17 +162,19 @@ def make_handler(db_path, token):
                 return
             parsed = urlsplit(self.path)
             try:
-                if parsed.path == '/v1/status':
+                if parsed.path in ('/v1/status','/v2/status'):
                     response = status(db_path)
-                elif parsed.path == '/v1/search':
+                elif parsed.path in ('/v1/search','/v2/search'):
                     term = parse_qs(parsed.query).get('q', [''])[0]
                     rows = search(db_path, term)
                     # Preserve purchase row structure; never expose absolute
                     # local source paths, if an old import stored them.
                     rows = [list(row) for row in rows]
                     for row in rows:
-                        if row[12]:
-                            row[12] = str(row[12]).replace('\\','/').rsplit('/',1)[-1]
+                        if row[13]:
+                            row[13] = str(row[13]).replace('\\','/').rsplit('/',1)[-1]
+                    if parsed.path == '/v1/search':
+                        rows = [row[:5]+row[6:15] for row in rows]
                     response = {'rows': rows}
                 else:
                     self._json(404, {'error':'Unknown endpoint'})

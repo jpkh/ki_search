@@ -72,6 +72,26 @@ otherwise. The API does not expose a SQL execution endpoint. A transactional
 write API, authentication/deployment and offline-backup workflow remain future
 work.
 
+## Footprint metadata
+
+A searchable Footprint column shows the full KiCad library/footprint ID for
+known standard packages and manually verified assignments. Right-click a
+row to copy or edit the ID; all lots of the same supplier PN, manufacturer
+and MPN share the mapping. Uncertain supplier CAD candidates stay review-only
+(blank assigned footprint), with evidence in the tooltip. No purchase-table
+columns are changed. Settings can hide the new column.
+
+The inventory API v2 includes footprint metadata; the preview server also
+serves compatible v1 search results to older clients. Remote writes remain
+disabled.
+
+Use `tools/import-footprint-review.py --db <file> --review <csv>
+--footprint-root <installed KiCad footprints>` to check a private review export.
+Dry-run is default. `--apply --backup <new backup file>` validates current
+part identities, checks the installed standard footprints, preserves existing
+metadata/manual assignments, and checks purchase data and backup consistency.
+No private inventory data or mapping CSV belongs in this repository.
+
 ## Database
 
 The plugin expects a SQLite database at:

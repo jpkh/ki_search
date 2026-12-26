@@ -25,6 +25,7 @@ from .importer import (get_db_stats, ensure_schema, ImportDialog,
 from .qrscan_dialog import ScanQRDialog
 from .log_util import log_message
 from .inventory_backend import RemoteInventory, search as inventory_search
+from .part_metadata import identity, set_footprint
 
 
 class EditLocationDialog(wx.Dialog):
@@ -76,7 +77,7 @@ class SearchDialog(wx.Dialog):
 
     def __init__(self, parent):
         title = "Search Components  Ki-Search V{}".format(plugin_version)
-        super().__init__(parent, title=title, size=(1200, 420))
+        super().__init__(parent, title=title, size=(1400, 440))
         self.options = load_options()
         self._remote_epoch = 0
         # Last used storage location; offers a one-click "Add to <code>"
@@ -304,7 +305,8 @@ class SearchDialog(wx.Dialog):
                             wx.FONTWEIGHT_NORMAL, underline=True)
         for row in results:
             values = dict(zip(
-                ['rowid'] + self.DB_COLUMN_ORDER + ['location_id', 'import_id', 'source_file', 'supplier'],
+                ['rowid'] + self.DB_COLUMN_ORDER + ['location_id', 'import_id', 'source_file', 'supplier',
+                     'footprint_status', 'footprint_evidence', 'footprint_candidate'],
                 row))
             first_value = str(values.get(self.columns[0][0], ''))
             index = self.result_list.InsertItem(self.result_list.GetItemCount(), first_value)
@@ -325,6 +327,12 @@ class SearchDialog(wx.Dialog):
                 'location_id': values.get('location_id'),
                 'order_qty': values.get('order_qty'),
                 'part_number': values.get('lcsc_part_number'),
+                'identity': identity(values.get('supplier'),values.get('lcsc_part_number'),
+                                     values.get('manufacture_part_number'),values.get('manufacturer')),
+                'footprint': values.get('footprint') or '',
+                'footprint_status': values.get('footprint_status') or '',
+                'footprint_evidence': values.get('footprint_evidence') or '',
+                'footprint_candidate': values.get('footprint_candidate') or '',
             })
 
     def on_result_motion(self, event):
@@ -336,13 +344,21 @@ class SearchDialog(wx.Dialog):
             return
         item, _flags = self.result_list.HitTest(event.GetPosition())
         if 0 <= item < len(self._row_meta):
-            source = self._row_meta[item]['source_file'] or 'unknown'
+            meta = self._row_meta[item]
+            source = meta['source_file'] or 'unknown'
+            label = 'Source: {}'.format(source)
+            if meta['footprint']:
+                label += '\nFootprint: {} ({})'.format(meta['footprint'],meta['footprint_status'].replace('_',' '))
+            elif meta['footprint_candidate']:
+                label += '\nFootprint candidate (review only): '+meta['footprint_candidate']
+            if meta['footprint_evidence']:
+                label += '\nEvidence: '+meta['footprint_evidence']
             tip = self.result_list.GetToolTip()
             if tip is None:
                 tip = wx.ToolTip('')
                 self.result_list.SetToolTip(tip)
-            if tip.GetTip() != source:
-                tip.SetTip('Source: {}'.format(source))
+            if tip.GetTip() != label:
+                tip.SetTip(label)
         else:
             self.result_list.SetToolTip(None)
         event.Skip()
@@ -353,9 +369,19 @@ class SearchDialog(wx.Dialog):
         item_index = event.GetIndex()
         if not (0 <= item_index < len(self._row_meta)):
             return
-        if self._remote():
-            return  # No local database writes while connected to a remote preview.
         menu = wx.Menu()
+        meta = self._row_meta[item_index]
+        if meta["footprint"]:
+            copy_item = menu.Append(wx.ID_ANY, "Copy Footprint ID")
+            menu.Bind(wx.EVT_MENU,lambda evt: self.on_copy_footprint(item_index),copy_item)
+        if self._remote():
+            if menu.GetMenuItemCount():
+                self.result_list.PopupMenu(menu)
+            menu.Destroy()
+            return
+        edit_fp = menu.Append(wx.ID_ANY,"Edit Footprint...")
+        edit_fp.Enable(all(meta["identity"]))
+        menu.Bind(wx.EVT_MENU,lambda evt: self.on_edit_footprint(item_index),edit_fp)
         edit_item = menu.Append(wx.ID_ANY, "Edit Location…")
         self.Bind(wx.EVT_MENU,
                   lambda evt: self.on_edit_location(item_index), edit_item)
@@ -374,6 +400,36 @@ class SearchDialog(wx.Dialog):
                           quick_item)
         self.result_list.PopupMenu(menu)
         menu.Destroy()
+
+    def on_copy_footprint(self,item_index):
+        value=self._row_meta[item_index]['footprint']
+        if value and wx.TheClipboard.Open():
+            try:
+                wx.TheClipboard.SetData(wx.TextDataObject(value))
+            finally:
+                wx.TheClipboard.Close()
+
+    def on_edit_footprint(self,item_index):
+        if self._remote():
+            return
+        meta=self._row_meta[item_index]
+        dlg=wx.TextEntryDialog(self,
+            "Enter a verified KiCad Library:Footprint ID.\n"
+            "This applies to every lot of the exact supplier part.\n"
+            "Blank clears the assignment (review required).",
+            "Edit Footprint",meta['footprint'])
+        try:
+            if dlg.ShowModal()!=wx.ID_OK:
+                return
+            value=dlg.GetValue()
+        finally:
+            dlg.Destroy()
+        try:
+            set_footprint(self.get_database_path(),meta['rowid'],meta['identity'],value)
+        except Exception as exc:
+            wx.MessageBox(str(exc),"Edit Footprint",wx.OK | wx.ICON_ERROR)
+            return
+        self.on_search(None)
 
     def on_split_quantity(self, item_index):
         """Create a separately locatable lot without adding purchased stock."""

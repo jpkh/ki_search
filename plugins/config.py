@@ -30,6 +30,7 @@ COLUMNS = [
     ('manufacture_part_number', 'Mfg Part Nr',  150, False),
     ('manufacturer',            'Manufacturer', 120, False),
     ('package',                 'Package',      100, False),
+    ('footprint',               'Footprint',    200, False),
     ('description',             'Description',  400, False),
     ('order_qty',               'O-Qty',        70,  True),
     ('unit_price',              'UP($)',        70,  True),

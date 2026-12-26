@@ -41,8 +41,8 @@ class StandaloneTest(unittest.TestCase):
             with source.open('w', newline='', encoding='utf-8') as f:
                 writer = csv.writer(f)
                 writer.writerow(('LCSC Part Number','Manufacture Part Number',
-                                 'Package','Quantity','Unit Price($)','Ext.Price($)'))
-                writer.writerow(('C_TEST','TEST0402','402',11000,'0.0009','9.90'))
+                                 'Package','Quantity','Unit Price($)','Ext.Price($)','Manufacturer'))
+                writer.writerow(('C_TEST','TEST0402','402',11000,'0.0009','9.90','Example Mfg'))
             importer = sys.modules[launcher.PACKAGE + '.importer']
             importer.import_csv(str(db), str(source), 'LCSC')
             app = wx.App(False)
@@ -54,6 +54,14 @@ class StandaloneTest(unittest.TestCase):
                 self.assertEqual(dialog.result_list.GetItemCount(), 1)
                 self.assertEqual(dialog._row_meta[0]['order_qty'], 11000)
                 self.assertEqual(dialog.result_list.GetItemText(0, 3), '0402')
+                md=sys.modules[launcher.PACKAGE+'.part_metadata']
+                ident=dialog._row_meta[0]['identity']
+                self.assertTrue(all(ident))
+                md.set_footprint(str(db),dialog._row_meta[0]['rowid'],ident,'Resistor_SMD:R_0402_1005Metric')
+                dialog.search_ctrl.SetValue('R_0402_1005Metric')
+                dialog.on_search(None)
+                self.assertEqual(dialog.result_list.GetItemCount(),1)
+                self.assertEqual(dialog.result_list.GetItemText(0,4),'Resistor_SMD:R_0402_1005Metric')
                 # Exercise the actual GUI handler without a blocking modal.
                 real_dialog = wx.NumberEntryDialog
                 class FakeNumberDialog:
@@ -69,6 +77,7 @@ class StandaloneTest(unittest.TestCase):
                 self.assertEqual(dialog.result_list.GetItemCount(), 2)
                 self.assertEqual(sorted(r['order_qty'] for r in dialog._row_meta),
                                  [1000,10000])
+                self.assertEqual({row['footprint'] for row in dialog._row_meta},{'Resistor_SMD:R_0402_1005Metric'})
                 wx.YieldIfNeeded()
             finally:
                 dialog.Destroy()

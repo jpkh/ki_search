@@ -40,6 +40,7 @@ def get_settings_file_path():
 
 DEFAULT_OPTIONS = {
     'active_columns': [c[0] for c in COLUMNS],
+    'columns_schema': 2,
     'db_path': '',
     'db_mode': 'local',
     'remote_url': '',
@@ -61,6 +62,9 @@ def load_options():
     # Validate columns against the known list
     valid = [c[0] for c in COLUMNS]
     active = [k for k in options.get('active_columns', []) if k in valid]
+    if active and user.get('columns_schema', 1) < 2 and 'footprint' not in active:
+        active.append('footprint')
+    options['columns_schema'] = 2
     options['active_columns'] = active if active else valid
     options['db_path'] = (options.get('db_path') or '').strip()
     options['db_mode'] = ('remote' if options.get('db_mode') == 'remote' else 'local')
@@ -350,6 +354,7 @@ class SettingsDialog(wx.Dialog):
             db_path = os.path.normpath(db_path)
         return {
             'active_columns': active,
+            'columns_schema': 2,
             'db_path': db_path,
             'db_mode': 'remote' if self.db_mode_choice.GetSelection() == 1 else 'local',
             'remote_url': self.remote_url_ctrl.GetValue().strip(),

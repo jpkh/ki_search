@@ -49,8 +49,14 @@ class RemoteInventoryTest(unittest.TestCase):
             try:
                 client=backend.RemoteInventory(url)
                 self.assertEqual(client.status()['total'],1)
-                self.assertEqual(client.search('C_TEST')[0][6],5)
+                self.assertEqual(client.search('C_TEST')[0][7],5)
                 self.assertEqual(client.search('R01')[0][1],'C_TEST')
+                req=Request(url+'/v1/search?q=C_TEST',headers={'Authorization':'Bearer '+token})
+                with urlopen(req) as response:
+                    old=json.loads(response.read())
+                self.assertEqual(old['api_version'],1)
+                self.assertEqual(len(old['rows'][0]),14)
+                self.assertEqual(old['rows'][0][6],5)
                 self.assertEqual(client.search('not there'),[])
                 with self.assertRaises(RuntimeError):
                     backend.RemoteInventory(url,token='wrong').status()

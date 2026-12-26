@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Development inventory server: read-only, loopback by default."""
 import argparse
-import importlib.util
+import importlib
+import sys
+import types
 import os
 import pathlib
 from http.server import ThreadingHTTPServer
 
 root = pathlib.Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('inventory_backend',
-                                             root / 'plugins' / 'inventory_backend.py')
-backend = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(backend)
+package=types.ModuleType('_ki_search_inventory_api')
+package.__path__=[str(root/'plugins')]
+sys.modules[package.__name__]=package
+backend=importlib.import_module(package.__name__+'.inventory_backend')
 
 
 def main():
