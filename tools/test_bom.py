@@ -108,6 +108,20 @@ class BOMTest(unittest.TestCase):
             d.copies.SetValue(20); d.recalculate()
             self.assertEqual(d.table.GetItemText(0,3),'20')
             self.assertTrue('quantity below' in d.table.GetItemText(0,7))
+            d.table.Select(0)
+            from unittest.mock import patch
+            class FakePicker:
+                def __init__(self,*args): pass
+                def ShowModal(self): return wx.ID_OK
+                def GetSelection(self): return 0
+                def Destroy(self): pass
+            with patch.object(wx,'SingleChoiceDialog',FakePicker):
+                d.choose()
+            self.assertEqual(len(d.staged),1)
+            self.assertEqual(d.table.GetItemText(0,4),'Staged')
+            self.assertTrue(d.apply_btn.IsEnabled())
+            d.clear()
+            self.assertFalse(d.staged)
         finally:
             d.closed=True
             d.Destroy()

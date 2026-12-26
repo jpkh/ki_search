@@ -1,18 +1,22 @@
-"""Read-only BOM review dialog (no footprint or design writes)."""
+"""BOM review and explicitly confirmed schematic metadata assignments."""
 import threading
 import wx
-from .bom_core import match_bom
+from .bom_core import match_bom, catalog, with_reason, package_size
 from .bom_board import saved_schematic_check
+from . import bom_writeback
 
 
 class BOMDialog(wx.Dialog):
     def __init__(self,parent,board_snapshot,load_inventory):
-        super().__init__(parent,title='KI-Search | BOM review (read only)',size=(1320,690))
+        super().__init__(parent,title='KI-Search | BOM review',size=(1320,690))
         self.board_path,self.components,self.skipped=board_snapshot
         self.load_inventory=load_inventory
         self.rows=[]
         self.inventory=None
         self.closed=False
+        self.applying=False
+        self.applied=False
+        self.staged={}
         box=wx.BoxSizer(wx.VERTICAL)
         top=wx.BoxSizer(wx.HORIZONTAL)
         top.Add(wx.StaticText(self,label='Boards:'),0,wx.ALIGN_CENTER_VERTICAL|wx.RIGHT,5)
@@ -31,14 +35,29 @@ class BOMDialog(wx.Dialog):
         box.Add(wx.StaticText(self,label='Candidates / saved schematic warnings (select a row):'),0,wx.ALL,10)
         self.details=wx.TextCtrl(self,style=wx.TE_MULTILINE|wx.TE_READONLY|wx.TE_DONTWRAP)
         box.Add(self.details,1,wx.EXPAND|wx.LEFT|wx.RIGHT,10)
-        controls=self.CreateStdDialogButtonSizer(wx.CLOSE)
-        box.Add(controls,0,wx.ALIGN_RIGHT|wx.ALL,10)
+        controls=wx.BoxSizer(wx.HORIZONTAL)
+        self.choose_btn=wx.Button(self,label='Choose candidate...')
+        self.search_btn=wx.Button(self,label='Find other part...')
+        self.clear_btn=wx.Button(self,label='Clear selection')
+        self.apply_btn=wx.Button(self,label='Preview / apply to schematic...')
+        for btn in (self.choose_btn,self.search_btn,self.clear_btn,self.apply_btn):
+            btn.Disable()
+            controls.Add(btn,0,wx.RIGHT,8)
+        controls.AddStretchSpacer(1)
+        self.close_btn=wx.Button(self,wx.ID_CLOSE)
+        controls.Add(self.close_btn)
+        box.Add(controls,0,wx.EXPAND|wx.ALL,10)
         self.SetSizer(box)
         self.Centre()
         self.Bind(wx.EVT_CLOSE,self.on_close)
-        self.Bind(wx.EVT_BUTTON,self.on_close,id=wx.ID_CLOSE)
+        self.close_btn.Bind(wx.EVT_BUTTON,self.on_close)
+        self.choose_btn.Bind(wx.EVT_BUTTON,self.choose)
+        self.search_btn.Bind(wx.EVT_BUTTON,self.search)
+        self.clear_btn.Bind(wx.EVT_BUTTON,self.clear)
+        self.apply_btn.Bind(wx.EVT_BUTTON,self.preview)
         self.copies.Bind(wx.EVT_SPINCTRL,self.recalculate)
         self.table.Bind(wx.EVT_LIST_ITEM_SELECTED,self.on_select)
+        self.table.Bind(wx.EVT_LIST_ITEM_ACTIVATED,self.choose)
         self.sch_warnings=[]
         wx.CallAfter(self.start)
 
@@ -65,46 +84,200 @@ class BOMDialog(wx.Dialog):
         self.sch_warnings=warnings
         self.recalculate()
 
+    @staticmethod
+    def key(row):
+        return tuple(c.path or c.ref for c in row.components)
+
+    def active_row(self):
+        i=self.table.GetFirstSelected()
+        return self.rows[i] if 0<=i<len(self.rows) else None
+
     def recalculate(self,event=None):
-        if self.inventory is None:
+        if self.inventory is None or self.applying or self.applied:
             return
+        i=self.table.GetFirstSelected()
         copies=self.copies.GetValue()
         self.rows=match_bom(self.components,self.inventory,copies)
         self.table.DeleteAllItems()
-        for i,row in enumerate(self.rows):
+        for index,row in enumerate(self.rows):
             c=row.components[0]
-            p=row.candidates[0] if row.candidates else None
-            self.table.InsertItem(i,', '.join(c.ref for c in row.components))
-            values=(c.value,c.footprint or '(none)',len(row.components)*copies,row.status,
+            staged=self.staged.get(self.key(row))
+            p=staged or (row.candidates[0] if row.candidates else None)
+            self.table.InsertItem(index,', '.join(c.ref for c in row.components))
+            warn=list(row.warnings)
+            if staged:
+                if staged.footprint and staged.footprint!=c.footprint:
+                    warn.append('Selected footprint differs (not changed)')
+                size=package_size(c.footprint)
+                if size and staged.package and staged.package!=size:
+                    warn.append('Selected package differs; cannot apply')
+                if staged.located<len(row.components)*copies:
+                    warn.append('Selected stock below required')
+            values=(c.value,c.footprint or '(none)',len(row.components)*copies,
+                    'Staged' if staged else row.status,
                     p.supplier+' '+p.pn+' | '+p.mpn if p else '',
-                    p.located if p else '', '; '.join(row.warnings))
+                    p.located if p else '', '; '.join(dict.fromkeys(warn)))
             for j,v in enumerate(values,1):
-                self.table.SetItem(i,j,str(v))
-            color = '#9b2525' if row.status in ('Missing','Conflict','ID not found') else (
-                '#946500' if row.status in ('Suggested','Multiple exact IDs') or row.warnings else '#126a36')
-            self.table.SetItemTextColour(i,wx.Colour(color))
-        self.status.SetLabel('{} fitted components / {} groups; {} excluded; {} required total'.format(
-            len(self.components),len(self.rows),self.skipped,len(self.components)*copies))
+                self.table.SetItem(index,j,str(v))
+            color = '#875800' if staged else ('#9b2525' if row.status in ('Missing','Conflict','ID not found') else (
+                '#946500' if row.status in ('Suggested','Multiple exact IDs') or row.warnings else '#126a36'))
+            self.table.SetItemTextColour(index,wx.Colour(color))
+        self.status.SetLabel('{} fitted / {} groups; {} excluded; {} required; {} staged'.format(
+            len(self.components),len(self.rows),self.skipped,len(self.components)*copies,len(self.staged)))
         self.details.SetValue(self.warning_text())
+        if 0<=i<len(self.rows):
+            self.table.Select(i)
+            self.show_row(self.rows[i])
+        self.update_buttons()
         self.Layout()
 
     def warning_text(self):
         return ('Saved schematic warnings (saved file only; unsaved edits may differ):\n'
             + ('\n'.join(self.sch_warnings) if self.sch_warnings else 'None found.')
-            + '\n\nStock estimates use marked/location-assigned purchase quantities, not audited remaining counts; quantities are not reserved across BOM groups. '
-              'No candidates are assigned automatically.')
+            + '\n\nStock estimates use marked/location-assigned purchase quantities, not audited remaining counts; '
+              'quantities are not reserved across BOM groups. No candidates are assigned automatically. '
+              'Footprints, values and nets are never changed by BOM review.')
 
-    def on_select(self,event):
-        row=self.rows[event.GetIndex()]
+    def show_row(self,row):
+        selected=self.staged.get(self.key(row))
         lines=['{} | {}'.format(', '.join(c.ref for c in row.components),row.status)]
-        lines.extend('{} {} | {} | {} | {} | Est. located {} | Unlocated purchases {} | Locations {} | {}'.format(
+        if selected:
+            lines.append('Staged: '+selected.supplier+' '+selected.pn+' | '+selected.mpn)
+        lines.extend('{} {} | {} | {} | {} | Est. located {} | Unlocated purchases {} | Locations {} | {} | {}'.format(
             p.supplier,p.pn,p.mpn,p.maker,p.package,p.located,p.unlocated,
-            ', '.join(p.locations) or '(none)',p.reason) for p in row.candidates)
+            ', '.join(p.locations) or '(none)',p.reason,p.description) for p in row.candidates)
         if not row.candidates:
-            lines.append('No candidate. Search manually or verify the schematic fields.')
+            lines.append('No candidate. Use Find other part or verify the schematic fields.')
         self.details.SetValue('\n'.join(lines)+'\n\n'+self.warning_text())
 
+    def on_select(self,event):
+        if not self.applied:
+            self.show_row(self.rows[event.GetIndex()])
+            self.update_buttons()
+
+    def update_buttons(self):
+        row=self.active_row()
+        writable=not self.applying and not self.applied and self.inventory is not None
+        self.choose_btn.Enable(bool(writable and row and row.candidates))
+        self.search_btn.Enable(bool(writable and row))
+        self.clear_btn.Enable(bool(writable and row and self.key(row) in self.staged))
+        self.apply_btn.Enable(bool(writable and self.staged))
+
+    def select_from(self,row,parts):
+        if not parts:
+            wx.MessageBox('No matching inventory parts.','BOM',wx.OK|wx.ICON_INFORMATION,self)
+            return
+        labels=['{} {} | {} | {} | {} | {}'.format(
+            p.supplier,p.pn,p.mpn,p.package,p.reason,p.description)[:220] for p in parts]
+        picker=wx.SingleChoiceDialog(self,'Review the exact component before selecting it. No footprint will be changed.',
+                                   'Choose BOM part for '+', '.join(c.ref for c in row.components),labels)
+        try:
+            if picker.ShowModal()!=wx.ID_OK:
+                return
+            candidate=parts[picker.GetSelection()]
+            self.staged[self.key(row)]=candidate
+        finally:
+            picker.Destroy()
+        self.recalculate()
+
+    def choose(self,event=None):
+        row=self.active_row()
+        if row and row.candidates and not self.applying and not self.applied:
+            self.select_from(row,row.candidates)
+
+    def search(self,event=None):
+        row=self.active_row()
+        if row is None or self.applying or self.applied:
+            return
+        text=wx.TextEntryDialog(self,'Search inventory by supplier PN, MPN or description.','Find other part')
+        try:
+            if text.ShowModal()!=wx.ID_OK:
+                return
+            q=text.GetValue().strip().casefold()
+        finally:
+            text.Destroy()
+        if len(q)<2:
+            wx.MessageBox('Enter at least two characters.','BOM',wx.OK|wx.ICON_INFORMATION,self)
+            return
+        matches=[p for p in catalog(self.inventory) if any(q in str(x).casefold() for x in
+                  (p.pn,p.mpn,p.description,p.package))]
+        matches.sort(key=lambda p:(q not in (p.pn.casefold(),p.mpn.casefold()),
+                                    p.located<=0,p.pn))
+        if len(matches)>100:
+            wx.MessageBox('More than 100 matches. Narrow the search.','BOM',wx.OK|wx.ICON_INFORMATION,self)
+            return
+        self.select_from(row,[with_reason(p,'Manual choice; verify compatibility') for p in matches])
+
+    def clear(self,event=None):
+        row=self.active_row()
+        if row:
+            self.staged.pop(self.key(row),None)
+            self.recalculate()
+
+    def preview(self,event=None):
+        if self.applying or self.applied or not self.staged:
+            return
+        assignments=[(c,self.staged[self.key(row)]) for row in self.rows
+                     if self.key(row) in self.staged for c in row.components]
+        try:
+            plan=bom_writeback.prepare(self.board_path,assignments)
+        except Exception as exc:
+            wx.MessageBox(str(exc),'Cannot safely update schematic',wx.OK|wx.ICON_WARNING,self)
+            return
+        if not plan.changes:
+            wx.MessageBox('The selected schematic metadata is already up to date.','BOM',wx.OK|wx.ICON_INFORMATION,self)
+            return
+        preview=wx.Dialog(self,title='Confirm schematic metadata only',size=(810,550))
+        box=wx.BoxSizer(wx.VERTICAL)
+        box.Add(wx.StaticText(preview,label='Only the fields below will change. Backups and native netlist verification are required.\n'
+                             'No footprint, value, net, PCB or inventory edits. Close the schematic editor first.'),0,wx.ALL,10)
+        body=wx.TextCtrl(preview,style=wx.TE_MULTILINE|wx.TE_READONLY)
+        body.SetValue('\n'.join('{} | {}: {} -> {}'.format(ref,name,old or '(empty)',new)
+                                 for ref,name,old,new in plan.changes)
+                      + '\n\nSelected parts (verify electrical compatibility; no footprint replacements):\n'
+                      + '\n'.join('{} | {} {} | {} | PCB FP: {} | inventory FP: {} | {}'.format(c.ref,p.supplier,p.pn,p.mpn,c.footprint,p.footprint or '(unknown)',p.reason) for c,p in assignments))
+        box.Add(body,1,wx.EXPAND|wx.ALL,10)
+        box.Add(preview.CreateStdDialogButtonSizer(wx.OK|wx.CANCEL),0,wx.ALIGN_RIGHT|wx.ALL,10)
+        preview.SetSizer(box);preview.Centre()
+        try:
+            if preview.ShowModal()!=wx.ID_OK:
+                return
+        finally:
+            preview.Destroy()
+        self.applying=True
+        self.update_buttons()
+        self.close_btn.Disable()
+        self.copies.Disable()
+        self.status.SetLabel('Validating selected schematic changes and creating backups...')
+        def run():
+            try:
+                backup=bom_writeback.apply(plan)
+                wx.CallAfter(self.finished_apply,backup,len(plan.changes),None)
+            except Exception as exc:
+                wx.CallAfter(self.finished_apply,None,0,str(exc))
+        threading.Thread(target=run,daemon=True).start()
+
+    def finished_apply(self,backup,count,error):
+        self.applying=False
+        self.close_btn.Enable()
+        if error:
+            self.status.SetLabel('Schematic update did not complete.')
+            self.details.SetValue(error)
+            self.copies.Enable()
+            self.update_buttons()
+            wx.MessageBox(error,'BOM writeback',wx.OK|wx.ICON_WARNING,self)
+            return
+        self.applied=True
+        self.status.SetLabel('Updated {} schematic fields. Reopen schematic and use F8 to update the PCB.'.format(count))
+        self.details.SetValue('Backup: '+str(backup)+'\nNo footprints, values, nets, PCB or inventory files changed.\n'
+                              'Close this dialog, reopen the schematic and use Update PCB from Schematic (F8).')
+        self.update_buttons()
+
     def on_close(self,event):
+        if self.applying:
+            if isinstance(event,wx.CloseEvent) and event.CanVeto():
+                event.Veto()
+            return
         self.closed=True
         if self.IsModal():
             self.EndModal(wx.ID_CLOSE)

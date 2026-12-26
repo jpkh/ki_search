@@ -1,0 +1,134 @@
+"""Safety regression for BOM schematic field writeback."""
+import importlib
+import importlib.util
+import pathlib
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+spec=importlib.util.spec_from_file_location('writeback_launcher',ROOT/'tools/ki-search.py')
+launcher=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launcher)
+ui=launcher.load_ui(ROOT/'tools'/'nonexistent-writeback-test-settings.json')
+core=importlib.import_module(launcher.PACKAGE+'.bom_core')
+writer=importlib.import_module(launcher.PACKAGE+'.bom_writeback')
+R='Resistor_SMD:R_0402_1005Metric'
+
+
+def symbol(ref='R1',uid='s1',prefix='/root',value='10k',extra=''):
+    return ('(symbol (lib_id "Device:R") (at 5 5 0) (unit 1) (uuid "'+uid+'")'
+            ' (property "Reference" "'+ref+'") (property "Value" "'+value+'")'
+            ' (property "Footprint" "'+R+'") '+extra+
+            ' (instances (project "main" (path "'+prefix+'" (reference "'+ref+'") (unit 1)))))')
+
+
+def sheet(uid,file):
+    return '(sheet (uuid "'+uid+'") (property "Sheetfile" "'+file+'"))'
+
+
+def root(symbols,uid='root'):
+    return '(kicad_sch (uuid "'+uid+'") '+symbols+')'
+
+
+def part(ref='R1',path='/root/s1',value='10k',fields=None):
+    return core.Component(ref,value,R,fields or {},path)
+
+
+def candidate(supplier='LCSC',pn='C_TEST'):
+    return core.Candidate(supplier,pn,'TEST-MPN','Test Maker','0402',R,
+                          'test only',5,0,('BU1',),'manual')
+
+
+class WritebackTest(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.folder=pathlib.Path(self.temp.name)
+        self.board=self.folder/'main.kicad_pcb'
+        self.sch=self.board.with_suffix('.kicad_sch')
+        self.original=root(symbol()).encode()
+        self.sch.write_bytes(self.original)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_preview_apply_and_preserve_footprint(self):
+        plan=writer.prepare(str(self.board),[(part(),candidate())])
+        self.assertEqual(self.sch.read_bytes(),self.original)
+        self.assertEqual({name for ref,name,old,new in plan.changes},{'MPN','LCSC','Manufacturer'})
+        self.assertIn(b'(property "Footprint" "'+R.encode()+b'")',plan.updated[self.sch])
+        with patch.object(writer,'validate'):
+            backup=writer.apply(plan)
+        self.assertEqual((backup/self.sch.name).read_bytes(),self.original)
+        self.assertEqual(self.sch.read_bytes(),plan.updated[self.sch])
+        self.assertFalse(self.board.exists())
+
+    def test_reject_stale_lock_and_wrong_uuid(self):
+        for c in (part(path='/root/wrong'),part(value='100k'),part(ref='R2')):
+            with self.assertRaises(ValueError):
+                writer.prepare(str(self.board),[(c,candidate())])
+        lock=self.folder/'~main.kicad_sch.lck'
+        lock.write_text('test')
+        with self.assertRaises(ValueError):
+            writer.prepare(str(self.board),[(part(),candidate())])
+        lock.unlink()
+        plan=writer.prepare(str(self.board),[(part(),candidate())])
+        self.sch.write_bytes(self.original+b'\n')
+        with self.assertRaises(ValueError):
+            writer.apply(plan)
+        self.assertEqual(self.sch.read_bytes(),self.original+b'\n')
+
+    def test_reject_stale_metadata_and_multiunit(self):
+        self.sch.write_text(root(symbol(extra='(property "MPN" "NEWER")')))
+        with self.assertRaises(ValueError):
+            writer.prepare(str(self.board),[(part(),candidate())])
+        self.sch.write_text(root(symbol()+symbol(uid='s2')))
+        with self.assertRaises(ValueError):
+            writer.prepare(str(self.board),[(part(),candidate())])
+
+    def test_unique_subsheet_and_repeated_sheet_protection(self):
+        sub=self.folder/'sub.kicad_sch'
+        sub.write_text(root(symbol(prefix='/root/sh'),'subroot'))
+        self.sch.write_text(root(sheet('sh','sub.kicad_sch')))
+        plan=writer.prepare(str(self.board),[(part(path='/root/sh/s1'),candidate())])
+        self.assertEqual(list(plan.updated),[sub])
+        self.sch.write_text(root(sheet('sh','sub.kicad_sch')+sheet('sh2','sub.kicad_sch')))
+        with self.assertRaises(ValueError):
+            writer.prepare(str(self.board),[(part(path='/root/sh/s1'),candidate())])
+
+    def test_other_supplier_and_preserve_existing_fields(self):
+        self.sch.write_text(root(symbol(extra='(property "MPN" "TEST-MPN") (property "LCSC" "C_EXISTING")')))
+        c=part(fields={'MPN':'TEST-MPN','LCSC':'C_EXISTING'})
+        plan=writer.prepare(str(self.board),[(c,candidate('DK','DK_TEST'))])
+        self.assertNotIn(('R1','MPN','TEST-MPN','TEST-MPN'),plan.changes)
+        self.assertIn(('R1','DigiKey','','DK_TEST'),plan.changes)
+        self.assertIn(b'(property "LCSC" "C_EXISTING")',plan.updated[self.sch])
+
+    def test_incompatible_package_cannot_apply(self):
+        from dataclasses import replace
+        with self.assertRaises(ValueError):
+            writer.prepare(str(self.board),[(part(),replace(candidate(),package='0603'))])
+        self.assertEqual(self.sch.read_bytes(),self.original)
+
+    def test_partial_failure_restores_written_file(self):
+        sub=self.folder/'sub.kicad_sch'
+        sub.write_text(root(symbol(ref='R2',uid='s2',prefix='/root/sh'),'subroot'))
+        self.sch.write_text(root(symbol()+sheet('sh','sub.kicad_sch')))
+        plan=writer.prepare(str(self.board),[(part(),candidate()),
+                    (part(ref='R2',path='/root/sh/s2'),candidate())])
+        original=writer.atomic_write
+        calls=[]
+        def fail_second(p,data):
+            calls.append(p)
+            if len(calls)==2:
+                raise OSError('synthetic failure')
+            original(p,data)
+        with patch.object(writer,'validate'),patch.object(writer,'atomic_write',side_effect=fail_second):
+            with self.assertRaises(RuntimeError):
+                writer.apply(plan)
+        for p,raw in plan.original.items():
+            self.assertEqual(p.read_bytes(),raw)
+
+
+if __name__=='__main__':
+    unittest.main()

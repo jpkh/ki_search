@@ -200,10 +200,19 @@ candidates, estimated located quantities and unlocated purchase records.
 The saved schematic is also checked with a temporary KiCad XML netlist export
 if the CLI and matching schematic are available. Missing or differing footprint
 assignments are warnings only. Unsaved schematic changes are not visible.
-This iteration is entirely read-only: it does not change board or schematic
-fields, footprints, inventory, libraries or allocate stock. Remote mode never
-falls back to the local file. Explicit schematic metadata assignment is planned
-as a separate, controlled operation.
+Searching and suggestions are read-only. Double-click a BOM row to choose an
+inventory candidate, or use **Find other part** for manual search. Selections
+are staged in memory. **Preview / apply to schematic...** lists exact field
+changes and requires confirmation. Writeback updates only MPN, manufacturer
+and LCSC/DigiKey/Mouser purchasing fields in the saved schematic; it never
+changes footprints, values, net connections, the PCB or inventory. Definite
+passive package/value/voltage conflicts, stale metadata, open schematic locks,
+missing UUID links, reused sheets and multi-unit references block the write.
+The project-local backup directory is verified before replacement, and native
+KiCad netlist exports before/after the update must agree outside the requested
+fields. After successful application, reopen the schematic and use F8 with
+"Update footprint fields from symbols" enabled. Remote inventory never falls
+back to the local file. This is development source, not a released package.
 
 ## License
 
