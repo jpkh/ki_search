@@ -186,6 +186,25 @@ python tools/qrscan-add.py R15 --dry-run --db C:\Users\jpkh\Documents\KiCad\ki-s
 The database path defaults to `Documents/KiCad/ki-search/components.db`, the
 same database the plugin uses, so `--db` can be omitted.
 
+## BOM review (development)
+
+In PCB Editor, open KI-Search and click **BOM**. Standalone mode hides the
+button. The checker reads fitted footprints from the current board (excluding
+DNP and exclude-from-BOM attributes), groups like components and multiplies
+required quantities by the requested board count. Exact supplier IDs and MPNs
+are matched first; resistor and ceramic capacitor candidates use explicit value,
+standard package size and, when specified, capacitor voltage. Suggestions are
+not approval of electrical interchangeability. Select a row to inspect all
+candidates, estimated located quantities and unlocated purchase records.
+
+The saved schematic is also checked with a temporary KiCad XML netlist export
+if the CLI and matching schematic are available. Missing or differing footprint
+assignments are warnings only. Unsaved schematic changes are not visible.
+This iteration is entirely read-only: it does not change board or schematic
+fields, footprints, inventory, libraries or allocate stock. Remote mode never
+falls back to the local file. Explicit schematic metadata assignment is planned
+as a separate, controlled operation.
+
 ## License
 
 GPL-3.0 — see [LICENSE](LICENSE). Copyright (c) 2026 Jani Hirvinen.

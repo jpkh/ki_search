@@ -76,7 +76,8 @@ class SearchDialog(wx.Dialog):
     # Quick-insert buttons shown after the search box
     INSERT_SYMBOLS = ['Ω', 'μ', '±', '°']
 
-    def __init__(self, parent):
+    def __init__(self, parent, board_provider=None):
+        self.board_provider = board_provider
         title = "Search Components  Ki-Search V{}".format(plugin_version)
         super().__init__(parent, title=title, size=(1400, 440))
         self.options = load_options()
@@ -116,6 +117,9 @@ class SearchDialog(wx.Dialog):
                   flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=5)
         hbox1.Add(self.scanqr_btn,
                   flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=5)
+        self.bom_btn = wx.Button(panel, label="BOM")
+        hbox1.Add(self.bom_btn, flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=5)
+        self.bom_btn.Show(board_provider is not None)
         hbox1.Add(self.settings_btn, flag=wx.ALIGN_CENTER_VERTICAL, border=5)
         vbox.Add(hbox1, flag=wx.EXPAND | wx.ALL, border=10)
 
@@ -143,6 +147,7 @@ class SearchDialog(wx.Dialog):
         self.import_btn.Bind(wx.EVT_BUTTON, self.on_import)
         self.scanqr_btn.Bind(wx.EVT_BUTTON, self.on_scan_qr)
         self.settings_btn.Bind(wx.EVT_BUTTON, self.on_settings)
+        self.bom_btn.Bind(wx.EVT_BUTTON, self.on_bom)
         self.result_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.on_item_click)
         self.result_list.Bind(wx.EVT_LEFT_DCLICK,self.on_cell_double_click)
         self.result_list.Bind(wx.EVT_MOTION, self.on_result_motion)
@@ -153,6 +158,30 @@ class SearchDialog(wx.Dialog):
         # Defer the info refresh so the main dialog shows before any
         # create-database prompt appears
         wx.CallAfter(self._refresh_info)
+
+    def on_bom(self,event):
+        if self.board_provider is None:
+            return
+        from .bom_board import snapshot
+        from .bom_dialog import BOMDialog
+        try:
+            board_snapshot=snapshot(self.board_provider())
+        except Exception as exc:
+            wx.MessageBox(str(exc),'BOM review',wx.OK|wx.ICON_WARNING,self)
+            return
+        if self._remote():
+            url=self.options.get('remote_url','')
+            allow=self.options.get('remote_private_http',False)
+            load=lambda: RemoteInventory(url,allow).search('*')
+        else:
+            path=self.get_database_path()
+            load=lambda: inventory_search(path,'*')
+        dialog=BOMDialog(self,board_snapshot,load)
+        try:
+            dialog.ShowModal()
+        finally:
+            dialog.closed=True
+            dialog.Destroy()
 
     # ----- UI helpers ------------------------------------------------------
 

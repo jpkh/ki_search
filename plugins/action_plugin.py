@@ -18,6 +18,6 @@ class SearchDatabasePlugin(pcbnew.ActionPlugin):
 
     def Run(self):
         frame = wx.GetActiveWindow()
-        dlg = SearchDialog(frame)
+        dlg = SearchDialog(frame, board_provider=pcbnew.GetBoard)
         dlg.ShowModal()
         dlg.Destroy()
