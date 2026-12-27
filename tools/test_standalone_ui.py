@@ -61,7 +61,17 @@ class StandaloneTest(unittest.TestCase):
                 dialog.search_ctrl.SetValue('R_0402_1005Metric')
                 dialog.on_search(None)
                 self.assertEqual(dialog.result_list.GetItemCount(),1)
-                self.assertEqual(dialog.result_list.GetItemText(0,4),'Resistor_SMD:R_0402_1005Metric')
+                self.assertEqual(dialog.result_list.GetItemText(0,4),'R_0402')
+                self.assertEqual(dialog._row_meta[0]['footprint'],'Resistor_SMD:R_0402_1005Metric')
+                dialog.options['show_source_tooltip']=False
+                self.assertIn('Resistor_SMD:R_0402_1005Metric',
+                              dialog._result_tooltip(dialog._row_meta[0]))
+                self.assertNotIn('Source:',dialog._result_tooltip(dialog._row_meta[0]))
+                self.assertEqual(ui.display_footprint_id('Capacitor_SMD:C_0603_1608Metric',dialog._footprint_aliases),'C_0603')
+                self.assertEqual(ui.display_footprint_id('Package_SO:SOIC-8_3.9x4.9mm_P1.27mm',dialog._footprint_aliases),
+                                 'Package_SO:SOIC-8_3.9x4.9mm_P1.27mm')
+                self.assertEqual(ui.display_footprint_id('jD_ICs:Custom_5Pin',dialog._footprint_aliases),'jD_ICs:Custom_5Pin')
+                self.assertEqual(ui.display_footprint_id('',dialog._footprint_aliases),'')
                 # Exercise the actual GUI handler without a blocking modal.
                 real_dialog = wx.NumberEntryDialog
                 class FakeNumberDialog:
@@ -94,8 +104,30 @@ class StandaloneTest(unittest.TestCase):
                 self.assertEqual(dialog.result_list.GetItemCount(),2)
                 self.assertEqual({row['footprint'] for row in dialog._row_meta},
                                  {'Resistor_SMD:R_0402_1005Metric_HandSolder'})
-                self.assertEqual({dialog.result_list.GetItemText(i,4) for i in range(2)},
-                                 {'Resistor_SMD:R_0402_1005Metric_HandSolder'})
+                exact='Resistor_SMD:R_0402_1005Metric_HandSolder'
+                self.assertEqual({dialog.result_list.GetItemText(i,4) for i in range(2)},{exact})
+                from unittest.mock import patch
+                class AliasDialog:
+                    value='R0402 Hand'
+                    def __init__(self,*args): pass
+                    def ShowModal(self): return wx.ID_OK
+                    def GetValue(self): return self.value
+                    def Destroy(self): pass
+                with patch.object(wx,'TextEntryDialog',AliasDialog):
+                    dialog.on_edit_footprint_alias(0)
+                    self.assertEqual({dialog.result_list.GetItemText(i,4) for i in range(2)},{'R0402 Hand'})
+                    self.assertEqual({row['footprint'] for row in dialog._row_meta},{exact})
+                    dialog.search_ctrl.SetValue('R0402 Hand')
+                    dialog.on_search(None)
+                    self.assertEqual(dialog.result_list.GetItemCount(),2)
+                    AliasDialog.value=''
+                    dialog.on_edit_footprint_alias(0)
+                    self.assertEqual({dialog.result_list.GetItemText(i,4) for i in range(2)},{exact})
+                aliases=sys.modules[launcher.PACKAGE+'.footprint_aliases']
+                default='Resistor_SMD:R_0402_1005Metric'
+                aliases.set_alias(db,default,'')
+                importer.ensure_schema(str(db))
+                self.assertNotIn(default,aliases.read_aliases(db))
                 wx.YieldIfNeeded()
             finally:
                 dialog.Destroy()

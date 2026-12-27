@@ -6,7 +6,18 @@ A KiCad PCB-editor plugin that searches a local SQLite components database
 directly inside pcbnew. Click a supplier part number in the results to open
 its page on the supplier's site (LCSC or DigiKey).
 
-## Version 1.1.8 - local test build (2026-12-27)
+## Version 1.1.8 - local test fixes (2026-12-27)
+
+- Enter the API token directly in Settings (masked, session only).
+- Test Connection retrieves read-only remote storage locations by UID/code/name.
+- Settings mouseover hints and example-only URL placeholder.
+- Refresh local storage locations immediately on folder selection. Missing or
+  invalid components.db is flagged; creation requires explicit confirmation.
+- Requires a running compatible inventory server, not the HTTP symbol library.
+- Editable footprint alias table; full original KiCad ID if no alias is set.
+- No version bump, live inventory write API or server deployment.
+
+Earlier 1.1.8 test features:
 
 - Local SQLite or read-only remote inventory preview.
 - Trusted part footprint metadata and compact searchable footprint picker.
@@ -74,8 +85,14 @@ are disabled. A connection failure never switches to local mode automatically.
 
 The read-only development server is separate from KiCad's HTTP symbol library.
 Run `tools/inventory-server.py --db <snapshot file>` with
-`KI_SEARCH_REMOTE_TOKEN` set in both server and client environments; use
-`http://127.0.0.1:18766` in Settings. It binds to loopback only. No live database
+`KI_SEARCH_REMOTE_TOKEN` set on the server. In Settings enter
+`http://127.0.0.1:18766` and paste the matching token in the masked API token
+field; Test Connection loads the location list if the server supports
+`/v2/locations`. Click OK to retain the token in memory for that exact server
+until the application exits. No token is written to JSON. An environment
+token remains an optional CLI fallback. Remote locations are read-only;
+older API v2 servers may support search but not the location list.
+The development server binds to loopback only. No live database
 migration or server deployment is included. Remote HTTP for private IPs must be
 explicitly enabled and is intended for a trusted private tunnel; use HTTPS
 otherwise. The API does not expose a SQL execution endpoint. A transactional
@@ -84,8 +101,15 @@ work.
 
 ## Footprint metadata
 
-A searchable Footprint column shows the full KiCad library/footprint ID for
-known standard packages and manually verified assignments. Double-click the
+The Footprint column shows a compact user-editable display alias if one is
+defined for the exact KiCad library/footprint ID. Standard chip passive
+aliases are seeded in a separate footprint_aliases table. Right-click a
+mapped row and select Edit Footprint Display Name to change it for every
+part using that ID, or clear the alias to display the full original ID.
+The full ID is always retained for matching, copy, edit, BOM and hover
+tooltips, even when CSV-source tooltips are disabled. Alias searches are
+supported; the remote inventory API exposes aliases read-only.
+Known standard packages and manually verified assignments can be edited: Double-click the
 Footprint cell or right-click Edit Footprint to open a searchable picker of
 used and locally configured KiCad footprints (global libraries, including
 custom native libraries). The default shortlist contains used IDs and up to

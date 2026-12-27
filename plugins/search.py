@@ -27,6 +27,7 @@ from .log_util import log_message
 from .inventory_backend import RemoteInventory, search as inventory_search
 from .part_metadata import identity, set_footprint, key as part_key
 from .footprint_picker import FootprintPicker
+from .footprint_aliases import display_footprint_id, read_aliases, set_alias
 
 
 class EditLocationDialog(wx.Dialog):
@@ -82,6 +83,7 @@ class SearchDialog(wx.Dialog):
         super().__init__(parent, title=title, size=(1400, 440))
         self.options = load_options()
         self._remote_epoch = 0
+        self._footprint_aliases = {}
         # Last used storage location; offers a one-click "Add to <code>"
         # entry in the row context menu. Persisted across sessions.
         self._last_location_id = self.options.get('last_location') or None
@@ -327,13 +329,16 @@ class SearchDialog(wx.Dialog):
                 if error:
                     wx.MessageBox(error, "Remote inventory", wx.OK | wx.ICON_ERROR)
                     return
-                self._render_results(results)
-            self._remote_call(lambda client: client.search(search_term),done)
+                rows, aliases = results
+                self._footprint_aliases = aliases
+                self._render_results(rows)
+            self._remote_call(lambda client: (client.search(search_term),client.footprint_aliases()),done)
             return
         db_path = self.get_database_path()
         if not self._ensure_database(db_path):
             return
         results = self.search_database(db_path, search_term)
+        self._footprint_aliases = read_aliases(db_path)
         self._render_results(results)
 
     def _render_results(self, results):
@@ -354,6 +359,8 @@ class SearchDialog(wx.Dialog):
                 cell = values.get(key, '')
                 if key == 'location' and not cell:
                     cell = LOCATION_EMPTY
+                elif key == 'footprint':
+                    cell = display_footprint_id(cell,self._footprint_aliases)
                 self.result_list.SetItem(index, col, str(cell))
             if self.lcsc_col is not None:
                 # Style the LCSC Pn column as a blue, underlined link
@@ -377,29 +384,28 @@ class SearchDialog(wx.Dialog):
                 'footprint_candidate': values.get('footprint_candidate') or '',
             })
 
+    def _result_tooltip(self, meta):
+        lines = []
+        if self.options.get('show_source_tooltip', True):
+            lines.append('Source: {}'.format(meta['source_file'] or 'unknown'))
+        # Footprint full ID is always available, even with CSV source hidden.
+        if meta['footprint']:
+            lines.append('Footprint: {} ({})'.format(meta['footprint'],meta['footprint_status'].replace('_',' ')))
+        elif meta['footprint_candidate']:
+            lines.append('Footprint candidate (review only): '+meta['footprint_candidate'])
+        if meta['footprint_evidence']:
+            lines.append('Evidence: '+meta['footprint_evidence'])
+        return '\n'.join(lines)
+
     def on_result_motion(self, event):
-        """Show the source CSV file of the hovered row as a tooltip."""
-        if not self.options.get('show_source_tooltip', True):
-            if self.result_list.GetToolTip():
-                self.result_list.SetToolTip(None)
-            event.Skip()
-            return
+        """Show the exact footprint ID and optional source CSV on hover."""
         item, _flags = self.result_list.HitTest(event.GetPosition())
-        if 0 <= item < len(self._row_meta):
-            meta = self._row_meta[item]
-            source = meta['source_file'] or 'unknown'
-            label = 'Source: {}'.format(source)
-            if meta['footprint']:
-                label += '\nFootprint: {} ({})'.format(meta['footprint'],meta['footprint_status'].replace('_',' '))
-            elif meta['footprint_candidate']:
-                label += '\nFootprint candidate (review only): '+meta['footprint_candidate']
-            if meta['footprint_evidence']:
-                label += '\nEvidence: '+meta['footprint_evidence']
+        label = self._result_tooltip(self._row_meta[item]) if 0 <= item < len(self._row_meta) else ''
+        if label:
             tip = self.result_list.GetToolTip()
             if tip is None:
-                tip = wx.ToolTip('')
-                self.result_list.SetToolTip(tip)
-            if tip.GetTip() != label:
+                self.result_list.SetToolTip(label)
+            elif tip.GetTip() != label:
                 tip.SetTip(label)
         else:
             self.result_list.SetToolTip(None)
@@ -421,6 +427,9 @@ class SearchDialog(wx.Dialog):
                 self.result_list.PopupMenu(menu)
             menu.Destroy()
             return
+        if meta["footprint"]:
+            alias_item = menu.Append(wx.ID_ANY, "Edit Footprint Display Name...")
+            menu.Bind(wx.EVT_MENU,lambda evt: self.on_edit_footprint_alias(item_index),alias_item)
         edit_fp = menu.Append(wx.ID_ANY,"Edit Footprint...")
         edit_fp.Enable(all(meta["identity"]))
         menu.Bind(wx.EVT_MENU,lambda evt: self.on_edit_footprint(item_index),edit_fp)
@@ -442,6 +451,33 @@ class SearchDialog(wx.Dialog):
                           quick_item)
         self.result_list.PopupMenu(menu)
         menu.Destroy()
+
+    def on_edit_footprint_alias(self,item_index):
+        if self._remote() or not (0 <= item_index < len(self._row_meta)):
+            return
+        fp=self._row_meta[item_index]['footprint']
+        if not fp:
+            return
+        dlg=wx.TextEntryDialog(self,"Short name for all occurrences of:\n"+fp+
+                              "\nLeave blank to display the full KiCad ID.",
+                              "Footprint display name",self._footprint_aliases.get(fp,''))
+        try:
+            if dlg.ShowModal()!=wx.ID_OK:
+                return
+            alias=dlg.GetValue().strip()
+        finally:
+            dlg.Destroy()
+        try:
+            set_alias(self.get_database_path(),fp,alias)
+            self._footprint_aliases=read_aliases(self.get_database_path())
+        except Exception as exc:
+            wx.MessageBox(str(exc),"Footprint display name",wx.OK|wx.ICON_ERROR)
+            return
+        if self.footprint_col is not None:
+            for index,row in enumerate(self._row_meta):
+                if row['footprint']==fp:
+                    self.result_list.SetItem(index,self.footprint_col,
+                        display_footprint_id(fp,self._footprint_aliases))
 
     def on_copy_footprint(self,item_index):
         value=self._row_meta[item_index]['footprint']
@@ -477,7 +513,7 @@ class SearchDialog(wx.Dialog):
                 row['footprint_evidence']='User verified assignment' if value else 'User cleared assignment'
                 row['footprint_candidate']=''
                 if self.footprint_col is not None:
-                    self.result_list.SetItem(index,self.footprint_col,value)
+                    self.result_list.SetItem(index,self.footprint_col,display_footprint_id(value,self._footprint_aliases))
 
     def on_split_quantity(self, item_index):
         """Create a separately locatable lot without adding purchased stock."""

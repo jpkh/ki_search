@@ -16,6 +16,7 @@ from urllib.request import (Request, build_opener, ProxyHandler,
                             HTTPRedirectHandler)
 
 from .part_metadata import SUPPLIER_SQL, has_metadata
+from .footprint_aliases import has_aliases, aliases_in, read_aliases
 
 API_VERSION = 2
 TOKEN_ENV = 'KI_SEARCH_REMOTE_TOKEN'
@@ -77,21 +78,25 @@ def search(path, term):
               " AND m.supplier_part_number=TRIM(COALESCE(c.lcsc_part_number,''))"+
               " AND m.mpn=TRIM(COALESCE(c.manufacture_part_number,''))"+
               " AND m.manufacturer=TRIM(COALESCE(c.manufacturer,''))") if has else ""
+        alias_join = (" LEFT JOIN footprint_aliases a ON a.footprint=" + assigned
+                      if has and has_aliases(conn) else "")
+        alias_expr = "COALESCE(a.alias,'')" if alias_join else "''"
         sql = """SELECT c.rowid,c.lcsc_part_number,c.manufacture_part_number,
           c.manufacturer,c.package,{assigned},c.description,c.order_qty,c.unit_price,
           c.order_price,COALESCE(l.code,c.location),c.location_id,c.import_id,
           i.file_name,{supplier},{status},{evidence},{candidate}
           FROM components c LEFT JOIN imports i ON i.rowid=c.import_id
-          LEFT JOIN locations l ON l.id=c.location_id {join}
+          LEFT JOIN locations l ON l.id=c.location_id {join} {alias_join}
           WHERE c.lcsc_part_number LIKE ? OR c.manufacture_part_number LIKE ?
           OR c.manufacturer LIKE ? OR c.package LIKE ? OR c.description LIKE ?
           OR CAST(c.order_qty AS TEXT) LIKE ? OR CAST(c.unit_price AS TEXT) LIKE ?
           OR CAST(c.order_price AS TEXT) LIKE ? OR COALESCE(l.code,c.location) LIKE ?
-          OR {assigned} LIKE ?
+          OR {assigned} LIKE ? OR {alias_expr} LIKE ?
           ORDER BY c.package COLLATE NOCASE,c.lcsc_part_number,c.rowid""".format(
               assigned=assigned,supplier=SUPPLIER_SQL,status=status,
-              evidence=evidence,candidate=candidate,join=join)
-        return conn.execute(sql, [val] * 10).fetchall()
+              evidence=evidence,candidate=candidate,join=join,
+              alias_join=alias_join,alias_expr=alias_expr)
+        return conn.execute(sql, [val] * 11).fetchall()
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -158,6 +163,19 @@ class RemoteInventory:
             raise RuntimeError('Unsupported inventory server capability.')
         return obj
 
+    def footprint_aliases(self):
+        try:
+            aliases = self._get('footprint-aliases').get('aliases')
+        except RuntimeError as exc:
+            # Older API v2 servers can still return their full footprint IDs.
+            if str(exc) == 'Inventory server returned HTTP 404':
+                return {}
+            raise
+        if not isinstance(aliases, dict) or not all(isinstance(k,str) and isinstance(v,str)
+                                                    for k,v in aliases.items()):
+            raise RuntimeError('Invalid remote footprint aliases response.')
+        return aliases
+
     def locations(self):
         rows = self._get('locations').get('locations')
         if not isinstance(rows, list) or not all(
@@ -201,6 +219,8 @@ def make_handler(db_path, token):
             try:
                 if parsed.path in ('/v1/status','/v2/status'):
                     response = status(db_path)
+                elif parsed.path == '/v2/footprint-aliases':
+                    response = {'aliases': read_aliases(db_path)}
                 elif parsed.path == '/v2/locations':
                     response = {'locations': locations(db_path)}
                 elif parsed.path in ('/v1/search','/v2/search'):

@@ -52,6 +52,11 @@ class RemoteInventoryTest(unittest.TestCase):
                 self.assertEqual(client.status()['total'],1)
                 self.assertEqual(client.search('C_TEST')[0][7],5)
                 self.assertEqual(client.search('R01')[0][1],'C_TEST')
+                aliases=client.footprint_aliases()
+                self.assertEqual(aliases['Resistor_SMD:R_0603_1608Metric'],'R_0603')
+                with self.assertRaises(HTTPError) as err:
+                    urlopen(url+'/v2/footprint-aliases')
+                self.assertEqual(err.exception.code,401)
                 locations=client.locations()
                 self.assertTrue(any(row[1]=='R01' for row in locations))
                 with self.assertRaises(HTTPError) as err:

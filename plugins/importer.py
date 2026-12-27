@@ -25,6 +25,7 @@ import wx
 from .config import LOCATIONS, SCHEMA_VERSION
 from .package_codes import normalize_lcsc_package
 from .part_metadata import ensure_part_metadata
+from .footprint_aliases import ensure_aliases
 
 
 LOCATION_ID_START = 1001
@@ -175,6 +176,7 @@ def ensure_schema(db_path):
 
     _migrate_locations(conn)
     ensure_part_metadata(conn)
+    ensure_aliases(conn)
 
     cur.execute(
         "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
