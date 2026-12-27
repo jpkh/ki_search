@@ -63,6 +63,17 @@ class WritebackTest(unittest.TestCase):
         self.assertEqual(self.sch.read_bytes(),plan.updated[self.sch])
         self.assertFalse(self.board.exists())
 
+    def test_unrelated_duplicate_normalized_fields_preserved(self):
+        extras='(property "Notes" "a") (property "notes" "b") (property "" "unused")'
+        self.sch.write_text(root(symbol(extra=extras)+symbol(ref='R2',uid='s2',extra='(property "MPN" "X") (property "mpn" "Y")')))
+        original=self.sch.read_bytes()
+        plan=writer.prepare(str(self.board),[(part(),candidate())])
+        self.assertIn(extras.encode(),plan.updated[self.sch])
+        self.assertIn(b'(property "MPN" "X") (property "mpn" "Y")',plan.updated[self.sch])
+        self.assertEqual(self.sch.read_bytes(),original)
+        with self.assertRaisesRegex(ValueError,'R2: ambiguous MPN'):
+            writer.prepare(str(self.board),[(part(ref='R2',path='/root/s2'),candidate())])
+
     def test_reject_stale_lock_and_wrong_uuid(self):
         for c in (part(path='/root/wrong'),part(value='100k'),part(ref='R2')):
             with self.assertRaises(ValueError):

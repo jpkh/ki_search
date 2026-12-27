@@ -37,7 +37,7 @@ class BOMTest(unittest.TestCase):
         self.assertEqual(result[0].status,'Exact ID')
         p=result[0].candidates[0]
         self.assertEqual((p.located,p.unlocated,p.locations),(6,6,('BU1','BU2')))
-        self.assertIn('Estimated located quantity below required', result[0].warnings)
+        self.assertIn('Purchased quantity sufficient; storage location unassigned', result[0].warnings)
         self.assertEqual(len(result[0].components),2)
 
     def test_passive_suggestions(self):
@@ -53,6 +53,16 @@ class BOMTest(unittest.TestCase):
         self.assertEqual([x.pn for x in result[0].candidates],['C1'])
         self.assertEqual({x.pn for x in result[1].candidates},{'C3','C6'})
         self.assertNotEqual(core.passive_value('1M','R'),core.passive_value('1m','R'))
+
+    def test_kilovolt_and_availability(self):
+        self.assertEqual(core.voltage('1nF/2kV'),2000)
+        self.assertEqual(core.voltage('2000V 2 kV'),2000)
+        rows=[row(1,'C1','HV','0603',C,'2kV 1nF MLCC',10,''),
+              row(2,'C2','LV','0603',C,'50V 1nF MLCC',20,'BU1')]
+        result=core.match_bom([core.Component('C1','1nF/2kV',C,{})],rows)[0]
+        self.assertEqual([p.pn for p in result.candidates],['C1'])
+        self.assertIn('Purchased quantity sufficient; storage location unassigned',result.warnings)
+        self.assertEqual(core.availability_warning(result.candidates,11),'Estimated total purchase quantity below required')
 
     def test_conflict_and_missing_fp(self):
         c=core.Component('U1','MCU','',{'LCSC':'C1','MPN':'WRONG'})
@@ -125,7 +135,7 @@ class BOMTest(unittest.TestCase):
             self.assertEqual(d.table.GetItemText(0,4),'Suggested')
             d.copies.SetValue(20); d.recalculate()
             self.assertEqual(d.table.GetItemText(0,3),'20')
-            self.assertTrue('quantity below' in d.table.GetItemText(0,7))
+            self.assertTrue('quantity below' in d.table.GetItemText(0,8))
             d.table.Select(0)
             from unittest.mock import patch
             class FakePicker:

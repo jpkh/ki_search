@@ -1,7 +1,7 @@
 """BOM review and explicitly confirmed schematic metadata assignments."""
 import threading
 import wx
-from .bom_core import match_bom, catalog, with_reason, package_size
+from .bom_core import match_bom, catalog, with_reason, package_size, availability_warning
 from .bom_board import saved_schematic_check
 from . import bom_writeback
 
@@ -29,7 +29,7 @@ class BOMDialog(wx.Dialog):
         for i,(name,width) in enumerate((
             ('References',175),('Value',105),('Footprint',245),('Required',70),
             ('Match status',130),('Supplier / MPN (first candidate)',220),
-            ('Est. located',85),('Warnings',260))):
+            ('Est. located',85),('Unlocated',80),('Warnings',300))):
             self.table.InsertColumn(i,name,width=width)
         box.Add(self.table,2,wx.EXPAND|wx.LEFT|wx.RIGHT,10)
         box.Add(wx.StaticText(self,label='Candidates / saved schematic warnings (select a row):'),0,wx.ALL,10)
@@ -104,19 +104,21 @@ class BOMDialog(wx.Dialog):
             staged=self.staged.get(self.key(row))
             p=staged or (row.candidates[0] if row.candidates else None)
             self.table.InsertItem(index,', '.join(c.ref for c in row.components))
-            warn=list(row.warnings)
+            warn=[w for w in row.warnings if w not in ('Purchased quantity sufficient; storage location unassigned','Estimated total purchase quantity below required')]
             if staged:
                 if staged.footprint and staged.footprint!=c.footprint:
                     warn.append('Selected footprint differs (not changed)')
                 size=package_size(c.footprint)
                 if size and staged.package and staged.package!=size:
                     warn.append('Selected package differs; cannot apply')
-                if staged.located<len(row.components)*copies:
-                    warn.append('Selected stock below required')
+            if p:
+                shortage=availability_warning([p],len(row.components)*copies)
+                if shortage:
+                    warn.append(shortage)
             values=(c.value,c.footprint or '(none)',len(row.components)*copies,
                     'Staged' if staged else row.status,
                     p.supplier+' '+p.pn+' | '+p.mpn if p else '',
-                    p.located if p else '', '; '.join(dict.fromkeys(warn)))
+                    p.located if p else '', p.unlocated if p else '', '; '.join(dict.fromkeys(warn)))
             for j,v in enumerate(values,1):
                 self.table.SetItem(index,j,str(v))
             color = '#875800' if staged else ('#9b2525' if row.status in ('Missing','Conflict','ID not found') else (
@@ -135,7 +137,7 @@ class BOMDialog(wx.Dialog):
         return ('Saved schematic warnings (saved file only; unsaved edits may differ):\n'
             + ('\n'.join(self.sch_warnings) if self.sch_warnings else 'None found.')
             + '\n\nStock estimates use marked/location-assigned purchase quantities, not audited remaining counts; '
-              'quantities are not reserved across BOM groups. No candidates are assigned automatically. '
+              'unlocated purchases may be on hand or still awaiting receiving. Quantities are not reserved across BOM groups. No candidates are assigned automatically. '
               'Footprints, values and nets are never changed by BOM review.')
 
     def show_row(self,row):

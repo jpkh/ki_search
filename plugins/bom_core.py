@@ -104,8 +104,9 @@ def passive_value(text, kind):
 
 
 def voltage(text):
-    vals = re.findall(r'(?<![\w.])(\d+(?:\.\d+)?)\s*[vV](?:[dD][cC])?(?![\w])', str(text))
-    return Decimal(vals[0]) if len(set(vals)) == 1 else None
+    vals = {Decimal(n)*(1000 if scale else 1) for n,scale in
+            re.findall(r'(?<![\w.])(\d+(?:\.\d+)?)\s*([kK]?)\s*[vV](?:[dD][cC])?(?![\w])', str(text))}
+    return next(iter(vals)) if len(vals)==1 else None
 
 
 def value_token(text, kind):
@@ -168,6 +169,14 @@ def catalog(rows):
 def with_reason(part, reason):
     from dataclasses import replace
     return replace(part, reason=reason)
+
+
+def availability_warning(parts,required):
+    if not parts or any(p.located>=required for p in parts):
+        return ''
+    if any(p.located+p.unlocated>=required for p in parts):
+        return 'Purchased quantity sufficient; storage location unassigned'
+    return 'Estimated total purchase quantity below required'
 
 
 def match_group(group, parts, copies=1):
@@ -248,11 +257,20 @@ def match_group(group, parts, copies=1):
                 status='Suggested'
         # An unmatched explicit identifier remains a warning even with suggestions.
     hits.sort(key=lambda p:(p.footprint!=c.footprint, p.located<len(group)*copies,
-                            -p.located, p.supplier,p.pn))
+                            -(p.located+p.unlocated), -p.located, p.supplier,p.pn))
     if hits and not any(p.located>=len(group)*copies for p in hits):
-        warnings.append('Estimated located quantity below required')
+        warnings.append(availability_warning(hits,len(group)*copies))
     if not hits:
-        warnings.append('No inventory match')
+        if conflict:
+            warnings.append('Supplier ID / MPN / manufacturer conflict')
+        elif ids or mpn:
+            warnings.append('Exact supplier ID or MPN absent from inventory')
+        elif not kind:
+            warnings.append('No exact MPN/supplier ID; use manual search')
+        elif not size or nominal(c) is None:
+            warnings.append('Passive value or standard package not recognized')
+        else:
+            warnings.append('No compatible value/package/voltage candidate')
     return Match(tuple(group),status,tuple(hits),tuple(dict.fromkeys(warnings)))
 
 

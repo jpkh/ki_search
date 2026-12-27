@@ -89,18 +89,26 @@ def parse(text):
 
 
 def properties(symbol):
+    # KiCad permits unrelated custom fields (including names that differ only
+    # by case). Index all occurrences without deleting or rewriting any.
     p={}
     for node in symbol.children('property'):
         k=node.value(1)
-        if not k or norm(k) in p:
-            raise ValueError('Duplicate or malformed schematic property.')
-        p[norm(k)]=node
+        if k:
+            p.setdefault(norm(k),[]).append(node)
     return p
 
 
 def prop(p,name):
-    x=p.get(norm(name))
-    return x.value(2) if x else ''
+    nodes=p.get(norm(name),[])
+    if len(nodes)>1:
+        raise ValueError('Ambiguous schematic field '+name+'; resolve duplicate names in the symbol properties.')
+    if not nodes:
+        return ''
+    x=nodes[0]
+    if len(x.items)<3 or not isinstance(x.items[2],Atom):
+        raise ValueError('Malformed schematic field '+name+'.')
+    return x.value(2)
 
 
 def must_child(node,name):
@@ -210,6 +218,8 @@ def prepare(board_path, assignments):
                 raise ValueError(c.ref+': selected nominal value differs.')
             required=voltage(c.value) or voltage(field(c,'Voltage','Rated Voltage'))
             actual=voltage(candidate.description) if kind=='C' else None
+            if kind=='C' and required is not None and actual is None:
+                raise ValueError(c.ref+': selected capacitor voltage rating is unknown; verify its rating manually.')
             if kind=='C' and required is not None and actual is not None and actual<required:
                 raise ValueError(c.ref+': selected capacitor voltage is below required.')
         supplier=SUPPLIER.get(candidate.supplier)
@@ -218,6 +228,10 @@ def prepare(board_path, assignments):
         if not re.fullmatch(r'[A-Za-z0-9._+/# -]{1,120}',candidate.pn):
             raise ValueError(c.ref+': invalid supplier identifier.')
         desired={'MPN':candidate.mpn,supplier:candidate.pn,'Manufacturer':candidate.maker}
+        for canonical in ('MPN','Manufacturer','LCSC','DigiKey','Mouser'):
+            nodes=[node for n in ALIASES[canonical] for node in p.get(norm(n),[])]
+            if len(nodes)>1:
+                raise ValueError(c.ref+': ambiguous '+canonical+' fields ('+', '.join(n.value(1) for n in nodes)+'). Resolve these symbol properties manually.')
         old_mpn=next((prop(p,n) for n in ALIASES['MPN'] if prop(p,n)),'')
         for other in ('LCSC','DigiKey','Mouser'):
             if other!=supplier and any(prop(p,n) for n in ALIASES[other]):
@@ -233,10 +247,12 @@ def prepare(board_path, assignments):
             value=str(value)
             if not value.strip() or len(value)>240 or any(ord(x)<32 for x in value):
                 raise ValueError(c.ref+': invalid metadata text.')
-            keys=[norm(n) for n in ALIASES[canonical] if norm(n) in p]
-            if len(keys)>1:
-                raise ValueError(c.ref+': duplicate metadata aliases. Resolve manually.')
-            node=p[keys[0]] if keys else None
+            nodes=[node for n in ALIASES[canonical] for node in p.get(norm(n),[])]
+            if len(nodes)>1:
+                raise ValueError(c.ref+': ambiguous '+canonical+' fields ('+', '.join(n.value(1) for n in nodes)+'). Resolve these symbol properties manually.')
+            node=nodes[0] if nodes else None
+            if node and (len(node.items)<3 or not isinstance(node.items[2],Atom)):
+                raise ValueError(c.ref+': malformed '+canonical+' field.')
             name=node.value(1) if node else canonical
             old=node.value(2) if node else ''
             # Stale board metadata must not overwrite newly edited schematic fields.
@@ -256,7 +272,7 @@ def prepare(board_path, assignments):
             changes.append((c.ref,name,old,value))
             selected_fields.setdefault(c.ref,set()).add(name)
         if insertion:
-            last=max(x.end for x in p.values())
+            last=max(x.end for x in symbol.children('property'))
             e.append((last,last,''.join(insertion)))
     updated={}
     for path, spans in edits.items():
