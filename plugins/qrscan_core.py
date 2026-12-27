@@ -232,6 +232,9 @@ class ScanSession:
 
     # ----- scan processing ------------------------------------------------
 
+    def _find_candidates(self,pc,pm):
+        return find_candidates(self.conn,pc,pm)
+
     def _process_scan(self, line):
         qr = parse_qr(line)
         pc = qr.get('pc', '')
@@ -246,7 +249,7 @@ class ScanSession:
 
         self.counters['scanned'] += 1
         label = '{} / {}'.format(pc or '-', pm or '-')
-        candidates = find_candidates(self.conn, pc, pm)
+        candidates = self._find_candidates(pc,pm)
         if not candidates:
             self.counters['not_found'] += 1
             return ['{} -> NOT FOUND in DB'.format(label)], None
@@ -364,3 +367,33 @@ class ScanSession:
                 "WHERE rowid = ?", (self.loc_id, r['rowid']))
         self.conn.commit()
         self.counters['updated'] += len(rows)
+
+
+class RemoteScanSession(ScanSession):
+    """Use exactly one server lot and its captured revision; no local database."""
+    def __init__(self, client, location_id, location_code, dry_run=False):
+        self.client=client;self.loc_id=location_id;self.loc_code=location_code
+        self.dry_run=dry_run;self.auto_yes=False;self.prompt=None;self._pending=None
+        self.states={}
+        self.counters={'scanned':0,'found':0,'updated':0,'already':0,'not_found':0}
+
+    def close(self): pass
+
+    def submit(self,line):
+        if self.prompt is not None and QR_LIKE_RE.search(line):
+            return ['Finish the pending lot selection before scanning another bag.'],self.prompt
+        try: return super().submit(line)
+        except Exception as exc:
+            self.prompt=None;self._pending=None
+            return ['Remote scan not completed: '+str(exc)],None
+
+    def _find_candidates(self,pc,pm):
+        rows,self.states=self.client.qr_candidates(pc,pm)
+        return [tuple(r) for r in rows]
+
+    def _update_rows(self,rows):
+        if self.dry_run: return
+        if len(rows)!=1: raise RuntimeError('Choose exactly one lot.')
+        row=rows[0]; state=self.states[str(row['rowid'])]
+        self.client.mutate('lot.location',{'rowid':row['rowid'],'etag':state['etag'],'location_id':self.loc_id})
+        self.counters['updated']+=1

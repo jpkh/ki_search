@@ -10,11 +10,14 @@ from .report_sort import ReportSort
 
 
 class FootprintPicker(wx.Dialog):
-    def __init__(self,parent,db_path,meta,installed=None,known=None):
+    def __init__(self,parent,db_path,meta,installed=None,known=None,aliases=None,alias_setter=None):
         super().__init__(parent,title='Edit Footprint',size=(940,525))
         self.db_path=db_path
-        try: self.aliases=read_aliases(db_path)
-        except Exception: self.aliases={}
+        self.alias_setter=alias_setter
+        if aliases is not None: self.aliases=dict(aliases)
+        else:
+            try: self.aliases=read_aliases(db_path)
+            except Exception: self.aliases={}
         self.visible_ids=[]
         self.sorter=ReportSort()
         self._rebuilding=False
@@ -203,8 +206,11 @@ class FootprintPicker(wx.Dialog):
         finally:
             dlg.Destroy()
         try:
-            set_alias(self.db_path,fp,value)
-            self.aliases=read_aliases(self.db_path)
+            if self.alias_setter:
+                self.aliases=self.alias_setter(fp,self.aliases.get(fp,''),value)
+            else:
+                set_alias(self.db_path,fp,value)
+                self.aliases=read_aliases(self.db_path)
         except Exception as exc:
             wx.MessageBox(str(exc),"Footprint display name",wx.OK|wx.ICON_ERROR,self)
             return

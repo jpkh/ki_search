@@ -86,6 +86,11 @@ class SearchDialog(wx.Dialog):
         super().__init__(parent, title=title, size=(1400, 440))
         self.options = load_options()
         self._remote_epoch = 0
+        self._remote_writable = False
+        self._remote_import_qr=False
+        self._remote_states = {}
+        self._remote_known = []
+        self._remote_busy = False
         self._footprint_aliases = {}
         # Last used storage location; offers a one-click "Add to <code>"
         # entry in the row context menu. Persisted across sessions.
@@ -244,20 +249,46 @@ class SearchDialog(wx.Dialog):
                 pass
         threading.Thread(target=worker, daemon=True).start()
 
+    def _remote_client(self):
+        return RemoteInventory(self.options.get('remote_url',''),self.options.get('remote_private_http',False))
+
+    def _can_remote_edit(self,item_index):
+        return (self._remote_writable and not self._remote_busy and
+                0 <= item_index < len(self._row_meta) and
+                str(self._row_meta[item_index]['rowid']) in self._remote_states)
+
+    def _remote_mutate(self,action,params,part=None,location=None):
+        if self._remote_busy or not self._remote_writable: return
+        self._remote_busy=True
+        self.search_btn.Disable(); self.settings_btn.Disable(); self.import_btn.Disable();self.scanqr_btn.Disable()
+        def done(result,error):
+            self._remote_busy=False
+            self.search_btn.Enable();self.settings_btn.Enable()
+            if error: wx.MessageBox(error,'Remote inventory',wx.OK|wx.ICON_ERROR,self)
+            elif location is not None: self._remember_location(location)
+            if part: self.search_ctrl.SetValue(part)
+            self._refresh_info()
+            if self.search_ctrl.GetValue().strip(): self.on_search(None)
+        self._remote_call(lambda c:c.mutate(action,params),done)
+
     def _refresh_info(self):
         remote = self._remote()
         self.import_btn.Enable(not remote)
         self.scanqr_btn.Enable(not remote)
         self.search_btn.Enable(True)
         if remote:
-            self.info_label.SetLabel("Remote inventory | Connecting... | Read only")
+            self._remote_writable=False;self._remote_import_qr=False
+            self.info_label.SetLabel("Remote inventory | Connecting...")
             def done(stats,error):
                 if error:
                     self.info_label.SetLabel("Remote inventory | Offline: " + error)
                 else:
-                    self.info_label.SetLabel("Remote inventory | {} lots | Read only | Last update: {}".format(stats["total"],stats.get("last_update") or "unknown"))
+                    self._remote_writable=bool(stats.get("writable"))
+                    self._remote_import_qr=self._remote_writable and bool(stats.get("import_and_qr_write"))
+                    self.import_btn.Enable(self._remote_import_qr);self.scanqr_btn.Enable(self._remote_import_qr)
+                    self.info_label.SetLabel("Remote inventory | {} lots | {} | Last update: {}".format(stats["total"],"Read/write test" if self._remote_writable else "Read only",stats.get("last_update") or "unknown"))
                 self.Layout()
-            self._remote_call(lambda client: client.status(),done)
+            self._remote_call(lambda client: dict(client.status(),**client.capabilities()),done)
             return
         db_path = self.get_database_path()
         stats = get_db_stats(db_path)
@@ -304,7 +335,7 @@ class SearchDialog(wx.Dialog):
                 event.Skip()
                 return
             if col==self.footprint_col and 0<=row<len(self._row_meta):
-                if not self._remote() and all(self._row_meta[row]['identity']):
+                if (not self._remote() or self._can_remote_edit(row)) and all(self._row_meta[row]['identity']):
                     self.on_edit_footprint(row)
                 return
         event.Skip()
@@ -333,6 +364,7 @@ class SearchDialog(wx.Dialog):
 
     def on_search(self, event):
         """Perform a database search based on user input."""
+        if self._remote_busy: return
         search_term = self.search_ctrl.GetValue().strip()
         self.result_list.DeleteAllItems()
         self._row_meta = []
@@ -350,10 +382,11 @@ class SearchDialog(wx.Dialog):
                 if error:
                     wx.MessageBox(error, "Remote inventory", wx.OK | wx.ICON_ERROR)
                     return
-                rows, aliases = results
+                rows, aliases, states, known = results
+                self._remote_states=states; self._remote_known=known
                 self._footprint_aliases = aliases
                 self._render_results(filter_rows(rows,search_term,aliases) if structured(search_term) else rows)
-            self._remote_call(lambda client: (client.search("*" if structured(search_term) else search_term),client.footprint_aliases()),done)
+            self._remote_call(lambda client: client.editable_search("*" if structured(search_term) else search_term),done)
             return
         db_path = self.get_database_path()
         if not self._ensure_database(db_path):
@@ -451,7 +484,7 @@ class SearchDialog(wx.Dialog):
         if meta["footprint"]:
             copy_item = menu.Append(wx.ID_ANY, "Copy Footprint ID")
             menu.Bind(wx.EVT_MENU,lambda evt: self.on_copy_footprint(item_index),copy_item)
-        if self._remote():
+        if self._remote() and not self._can_remote_edit(item_index):
             if menu.GetMenuItemCount():
                 self.result_list.PopupMenu(menu)
             menu.Destroy()
@@ -470,7 +503,7 @@ class SearchDialog(wx.Dialog):
         split_item.Enable(type(qty) is int and qty > 1)
         menu.Bind(wx.EVT_MENU, lambda evt: self.on_split_quantity(item_index), split_item)
         if self._last_location_id:
-            locations = get_locations(self.get_database_path())
+            locations = [] if self._remote() else get_locations(self.get_database_path())
             code = next((c for i, c, _n, _d in locations
                          if i == self._last_location_id), None)
             if code:
@@ -482,7 +515,7 @@ class SearchDialog(wx.Dialog):
         menu.Destroy()
 
     def on_edit_footprint_alias(self,item_index):
-        if self._remote() or not (0 <= item_index < len(self._row_meta)):
+        if (self._remote() and not self._can_remote_edit(item_index)) or not (0 <= item_index < len(self._row_meta)):
             return
         fp=self._row_meta[item_index]['footprint']
         if not fp:
@@ -496,6 +529,9 @@ class SearchDialog(wx.Dialog):
             alias=dlg.GetValue().strip()
         finally:
             dlg.Destroy()
+        if self._remote():
+            self._remote_mutate('footprint.alias',{'footprint':fp,'expected_alias':self._footprint_aliases.get(fp,''),'alias':alias})
+            return
         try:
             set_alias(self.get_database_path(),fp,alias)
             self._footprint_aliases=read_aliases(self.get_database_path())
@@ -517,20 +553,27 @@ class SearchDialog(wx.Dialog):
                 wx.TheClipboard.Close()
 
     def on_edit_footprint(self,item_index):
-        if self._remote():
-            return
+        if self._remote() and not self._can_remote_edit(item_index): return
         meta=self._row_meta[item_index]
-        dlg=FootprintPicker(self,self.get_database_path(),meta)
+        remote=self._remote()
+        state=self._remote_states.get(str(meta['rowid'])) if remote else None
+        def remote_alias(fp,expected,value):
+            client=self._remote_client()
+            client.mutate('footprint.alias',{'footprint':fp,'expected_alias':expected,'alias':value})
+            return client.footprint_aliases()
+        dlg=(FootprintPicker(self,None,meta,known=self._remote_known,aliases=self._footprint_aliases,alias_setter=remote_alias) if remote
+             else FootprintPicker(self,self.get_database_path(),meta))
         try:
             if dlg.ShowModal()!=wx.ID_OK:
                 return
             value=dlg.GetValue()
         finally:
+            remote_aliases=dict(dlg.aliases) if remote else None
             dlg.Destroy()
             # Alias edits are explicitly confirmed independently of the
             # footprint assignment, so refresh even if the chooser is cancelled.
             try:
-                self._footprint_aliases=read_aliases(self.get_database_path())
+                self._footprint_aliases=remote_aliases if remote else read_aliases(self.get_database_path())
             except Exception:
                 pass  # Keep last known labels if the database is temporarily unavailable.
             if self.footprint_col is not None:
@@ -539,6 +582,9 @@ class SearchDialog(wx.Dialog):
                         display_footprint_id(row['footprint'],self._footprint_aliases))
         if value==meta['footprint']:
             return  # Opening and accepting an unchanged candidate is not a write.
+        if remote:
+            self._remote_mutate('part.footprint',{'rowid':meta['rowid'],'etag':state['etag'],'footprint_etag':state['footprint_etag'],'footprint':value})
+            return
         try:
             set_footprint(self.get_database_path(),meta['rowid'],meta['identity'],value)
         except Exception as exc:
@@ -556,8 +602,7 @@ class SearchDialog(wx.Dialog):
 
     def on_split_quantity(self, item_index):
         """Create a separately locatable lot without adding purchased stock."""
-        if self._remote():
-            return
+        if self._remote() and not self._can_remote_edit(item_index): return
         if not (0 <= item_index < len(self._row_meta)):
             return
         meta = self._row_meta[item_index]
@@ -579,6 +624,10 @@ class SearchDialog(wx.Dialog):
             new_qty = dlg.GetValue()
         finally:
             dlg.Destroy()
+        if self._remote():
+            state=self._remote_states[str(meta['rowid'])]
+            self._remote_mutate('lot.split',{'rowid':meta['rowid'],'etag':state['etag'],'new_qty':new_qty},part=part)
+            return
         try:
             split_component_lot(self.get_database_path(), meta['rowid'],
                                 new_qty, qty, part, meta['import_id'])
@@ -593,6 +642,18 @@ class SearchDialog(wx.Dialog):
     def on_edit_location(self, item_index):
         """Open the small location picker and persist the choice to the DB."""
         if self._remote():
+            if not self._can_remote_edit(item_index): return
+            meta=self._row_meta[item_index]
+            try: locations=[row for row in self._remote_client().locations() if not row[3]]
+            except Exception as exc:
+                wx.MessageBox(str(exc),'Remote inventory',wx.OK|wx.ICON_ERROR,self);return
+            dlg=EditLocationDialog(self,meta.get('location_id'),locations)
+            try:
+                if dlg.ShowModal()==wx.ID_OK:
+                    new_id=dlg.get_location()
+                    state=self._remote_states[str(meta['rowid'])]
+                    self._remote_mutate('lot.location',{'rowid':meta['rowid'],'etag':state['etag'],'location_id':new_id},location=new_id)
+            finally: dlg.Destroy()
             return
         meta = self._row_meta[item_index]
         if meta.get('rowid') is None:
@@ -648,21 +709,20 @@ class SearchDialog(wx.Dialog):
         save_options(self.options)
 
     def on_import(self, event):
-        if self._remote():
-            return
-        dlg = ImportDialog(self, self.get_database_path())
+        if self._remote() and (not self._remote_import_qr or self._remote_busy): return
+        dlg = ImportDialog(self,None if self._remote() else self.get_database_path(),remote_client=self._remote_client() if self._remote() else None)
         if dlg.ShowModal() == wx.ID_OK:
             self._refresh_info()
         dlg.Destroy()
 
     def on_scan_qr(self, event):
         """Open the Scan QR dialog for bag scanning against the DB."""
-        if self._remote():
-            return
-        db_path = self.get_database_path()
-        if not self._ensure_database(db_path):
-            return
-        dlg = ScanQRDialog(self, db_path, self.options)
+        if self._remote() and (not self._remote_import_qr or self._remote_busy): return
+        db_path = None if self._remote() else self.get_database_path()
+        if not self._remote() and not self._ensure_database(db_path): return
+        try: dlg = ScanQRDialog(self,db_path,self.options,remote_client=self._remote_client() if self._remote() else None)
+        except Exception as exc:
+            wx.MessageBox(str(exc),'Scan QR',wx.OK|wx.ICON_ERROR,self);return
         dlg.ShowModal()
         dlg.Destroy()
         self._refresh_info()
@@ -672,6 +732,7 @@ class SearchDialog(wx.Dialog):
         if dlg.ShowModal() == wx.ID_OK:
             old_source = (self.options.get("db_mode"),self.options.get("db_path"),self.options.get("remote_url"))
             self._remote_epoch += 1
+            self._remote_states={}; self._remote_known=[]; self._remote_writable=False
             self.options.update(dlg.get_options())
             self._row_meta = []
             if old_source != (self.options.get("db_mode"),self.options.get("db_path"),self.options.get("remote_url")):

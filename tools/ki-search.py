@@ -33,13 +33,14 @@ def discover_settings(documents=None):
     return ROOT / 'plugins' / SETTINGS_FILE
 
 
-def load_ui(settings_path):
+def load_ui(settings_path, legacy_hint=None):
     """Load shared GUI modules, deliberately not the PCB plugin registration."""
     package = types.ModuleType(PACKAGE)
     package.__path__ = [str(ROOT / 'plugins')]
     sys.modules[PACKAGE] = package
     settings = importlib.import_module(PACKAGE + '.settings')
     settings.set_settings_file_override(settings_path)
+    settings.set_legacy_settings_hint(legacy_hint)
     return importlib.import_module(PACKAGE + '.search')
 
 
@@ -55,8 +56,7 @@ def main(argv=None):
     except ImportError:
         parser.exit(1, 'wxPython is required. Use the Python bundled with KiCad '
                        'or a Python environment with wxPython installed.\n')
-    settings_path = args.settings or discover_settings()
-    ui = load_ui(settings_path)
+    ui = load_ui(args.settings,legacy_hint=discover_settings() if args.settings is None else None)
     app = wx.App(False)
     dlg = ui.SearchDialog(None)
     app.SetTopWindow(dlg)

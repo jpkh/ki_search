@@ -48,7 +48,7 @@ def require_schema(conn,write=False):
               "supplier","import_id","schema_version","location","location_id"}
     if not required<={r[1] for r in conn.execute("PRAGMA table_info(components)")}:
         raise ValueError("Source database schema needs migration in KI-Search.")
-    if write and not {"inventory_requests","part_metadata","footprint_aliases"}<=tables:
+    if write and not {"inventory_requests","part_metadata","footprint_aliases","inventory_import_files"}<=tables:
         raise ValueError("Write schema not initialized; create a fresh staging copy with --enable-write.")
 
 
@@ -90,8 +90,8 @@ def init(args):
         conn.execute("BEGIN IMMEDIATE")
         part_metadata.ensure_part_metadata(conn)
         footprint_aliases.ensure_aliases(conn)
-        if args.enable_write: write_api.init_write_schema(conn)
         assert before==part_metadata.state_digest(conn)
+        if args.enable_write: write_api.init_write_schema(conn)
         conn.commit()
         require_schema(conn,args.enable_write)
     if os.name!="nt": os.chmod(db,0o600)

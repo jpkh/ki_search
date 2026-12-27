@@ -11,7 +11,7 @@ def main():
         for name in ('README.md','inventory_server.py','write_api.py','windows_service.py',
                      'install-linux.sh','install-windows.ps1','test_server.py'):
             z.write(HERE/name,name)
-        for name in ('inventory_backend.py','footprint_aliases.py','part_metadata.py'):
+        for name in ('inventory_backend.py','footprint_aliases.py','part_metadata.py','csv_ingest.py','qrscan_core.py','package_codes.py','config.py','client_config.py'):
             z.write(HERE.parent/'plugins'/name,'runtime/'+name)
         z.write(HERE.parent/'LICENSE','LICENSE')
     print(args.out,'SHA-256',hashlib.sha256(args.out.read_bytes()).hexdigest())

@@ -2,13 +2,15 @@
 
 Copyright (c) 2026 Jani Hirvinen, GPL-3.0.
 """
+import base64
 import hmac
 import ipaddress
 import json
 import os
 import pathlib
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
+import uuid
 from http.server import BaseHTTPRequestHandler
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit, parse_qs
@@ -30,7 +32,10 @@ _session_tokens = {}
 
 def get_session_token(url, allow_private_http=False):
     base = validate_url(url, allow_private_http)
-    return _session_tokens.get(base, os.environ.get(TOKEN_ENV, ''))
+    if base in _session_tokens: return _session_tokens[base]
+    if os.environ.get(TOKEN_ENV): return os.environ[TOKEN_ENV]
+    from .client_config import load_credential
+    return load_credential(base)
 
 
 def set_session_token(url, allow_private_http, token):
@@ -62,12 +67,12 @@ def locations(path):
             "FROM locations ORDER BY disabled, id").fetchall()
 
 
-def search(path, term):
+def search(path, term, connection=None):
     if not isinstance(term, str) or not term.strip() or len(term) > 256:
         raise ValueError('Enter a search term of 1-256 characters.')
     val = '%' + term.replace('*', '%').replace('?', '_') + '%'
     # New metadata is optional on old/read-only databases.
-    with closing(_connect(path)) as conn:
+    with (closing(_connect(path)) if connection is None else nullcontext(connection)) as conn:
         has=has_metadata(conn)
         assigned=("CASE WHEN m.footprint_status IN ('standard_package','manual_verified') "
                   "THEN m.footprint ELSE '' END") if has else "''"
@@ -136,11 +141,15 @@ class RemoteInventory:
             raise ValueError('Enter a valid server token without spaces or control characters.')
 
     def _get(self, path, query=None):
-        url = self.url + '/v2/' + path
+        return self._request(path,query)
+
+    def _request(self, path, query=None, version=2, body=None):
+        url = self.url + '/v{}/'.format(version) + path
         if query:
             url += '?' + urlencode(query)
-        req = Request(url, headers={'Authorization': 'Bearer ' + self.token,
-                                    'Accept': 'application/json'})
+        req = Request(url, data=json.dumps(body).encode('utf-8') if body is not None else None,
+                      headers={'Authorization': 'Bearer ' + self.token,
+                               'Accept': 'application/json', 'Content-Type': 'application/json'})
         # Never forward credentials through a redirect or an ambient proxy.
         opener = build_opener(ProxyHandler({}), _NoRedirect())
         try:
@@ -148,14 +157,68 @@ class RemoteInventory:
                 raw = response.read(MAX_BODY + 1)
         except (HTTPError, URLError, TimeoutError, OSError) as exc:
             if isinstance(exc, HTTPError):
-                raise RuntimeError('Inventory server returned HTTP {}'.format(exc.code)) from None
+                message='Inventory server returned HTTP {}'.format(exc.code)
+                if version==3 and exc.code in (400,409):
+                    try:
+                        detail=json.loads(exc.read(4096)).get('error')
+                        if isinstance(detail,str): message+=': '+detail[:400]
+                    except Exception: pass
+                raise RuntimeError(message) from None
             raise RuntimeError('Inventory server unreachable.') from None
         if len(raw) > MAX_BODY:
             raise RuntimeError('Inventory response exceeds the client size limit.')
         obj = json.loads(raw.decode('utf-8'))
-        if not isinstance(obj, dict) or obj.get('api_version') != API_VERSION:
+        if not isinstance(obj, dict) or obj.get('api_version') != version:
             raise RuntimeError('Incompatible inventory API version.')
         return obj
+
+    def capabilities(self):
+        try: return self._request('capabilities',version=3)
+        except RuntimeError as exc:
+            if str(exc)=='Inventory server returned HTTP 404':
+                return {'writable':False,'actions':[]}
+            raise
+
+    def editable_search(self,term):
+        caps=self.capabilities()
+        if not caps.get('writable'):
+            return self.search(term),self.footprint_aliases(),{},[]
+        obj=self._request('search',{'q':term},version=3)
+        rows=obj.get('rows'); states=obj.get('states'); aliases=obj.get('aliases')
+        if (not isinstance(rows,list) or not all(isinstance(r,list) and len(r)==ROW_COUNT for r in rows)
+            or not isinstance(states,dict) or not isinstance(aliases,dict)
+            or any(str(r[0]) not in states for r in rows)):
+            raise RuntimeError('Invalid writable inventory response.')
+        return rows,aliases,states,obj.get('known_footprints',[])
+
+    def import_csv(self,path,supplier):
+        path=pathlib.Path(path)
+        with path.open('rb') as f: raw=f.read(4*1024*1024+1)
+        if len(raw)>4*1024*1024: raise ValueError('CSV too large (4 MiB limit).')
+        return self.mutate('import.csv',{'file_name':path.name,'supplier':supplier,'content':base64.b64encode(raw).decode('ascii')})
+
+    def qr_candidates(self,pc,pm):
+        obj=self._request('qr-candidates',{'pc':pc,'pm':pm},version=3)
+        return obj['rows'],obj['states']
+
+    def location_states(self):
+        obj=self._request('locations',version=3)
+        return obj['locations'],obj['states']
+
+    def mutate(self,action,params, request_id=None):
+        # On an uncertain transport result, replay exactly the same request once.
+        rid=request_id or str(uuid.uuid4())
+        body={'request_id':rid,'action':action,'params':params}
+        try: result=self._request('mutate',version=3,body=body)
+        except RuntimeError as exc:
+            if str(exc) not in ('Inventory server unreachable.','Inventory server returned HTTP 503'):
+                raise
+            try: result=self._request('mutate',version=3,body=body)
+            except Exception:
+                raise RuntimeError('Write outcome unconfirmed. Refresh the server data before retrying. Request '+rid) from None
+        if result.get('request_id')!=rid:
+            raise RuntimeError('Write outcome unconfirmed. Refresh the server data before retrying.')
+        return result['result']
 
     def status(self):
         obj = self._get('status')

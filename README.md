@@ -8,8 +8,8 @@ its page on the supplier's site (LCSC or DigiKey).
 
 ## Version 1.1.8 - local test fixes (2026-12-27)
 
-- Enter the API token directly in Settings (masked, session only).
-- Test Connection retrieves read-only remote storage locations by UID/code/name.
+- Enter the API token directly in Settings (masked; optional Windows-encrypted persistence).
+- Test Connection retrieves remote storage locations and enables editing only with a write token.
 - Settings mouseover hints and example-only URL placeholder.
 - Refresh local storage locations immediately on folder selection. Missing or
   invalid components.db is flagged; creation requires explicit confirmation.
@@ -19,7 +19,7 @@ its page on the supplier's site (LCSC or DigiKey).
 
 Earlier 1.1.8 test features:
 
-- Local SQLite or read-only remote inventory preview.
+- Local SQLite or authenticated read/write remote inventory test mode.
 - Trusted part footprint metadata and compact searchable footprint picker.
 - PCB Editor BOM review and explicitly confirmed schematic field writeback.
 - No footprint, value, wiring or routing changes from BOM review.
@@ -83,16 +83,16 @@ transactional write API and token setup instructions are in
 ZIP using `python server/build-package.py --out server/dist/ki-search-server-preview.zip`.
 The server package is independent from the PCM plugin and does not contain
 any inventory DB or keys. Read-only is the default; v3 write preview is opt-in
-on a separate test copy. Plugin remote UI remains read-only until write
-integration, CSV/QR receiving and central cutover checks are completed.
+on a separate test copy. The new v1.1.8 test client supports v3 updates, CSV import and QR receiving.
+Production central cutover remains subject to real workstation acceptance.
 
 ## Remote inventory preview (development)
 
 Settings offers Local SQLite (the default, preserving the existing path) or
-Remote inventory API (read-only preview). Test Connection checks the API version,
-authentication and database. Remote mode performs inventory search and status
-against the server; CSV import, location edits, lot splitting and QR writes
-are disabled. A connection failure never switches to local mode automatically.
+Remote inventory API (server). Test Connection checks the API version,
+authentication and database. A read token offers search and BOM review; a write
+token enables CSV imports, locations, splitting, trusted footprints, aliases
+and LCSC QR receiving. A connection failure never switches to local mode automatically.
 
 The read-only development server is separate from KiCad's HTTP symbol library.
 Run `tools/inventory-server.py --db <snapshot file>` with
@@ -140,8 +140,7 @@ and MPN share the mapping. Uncertain supplier CAD candidates stay review-only
 columns are changed. Settings can hide the new column.
 
 The inventory API v2 includes footprint metadata; the preview server also
-serves compatible v1 search results to older clients. Remote writes remain
-disabled.
+serves compatible v1 search results to older clients. V3 writes require an authorized write token and separate staging server.
 
 Use `tools/import-footprint-review.py --db <file> --review <csv>
 --footprint-root <installed KiCad footprints>` to check a private review export.

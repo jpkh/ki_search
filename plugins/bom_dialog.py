@@ -224,8 +224,14 @@ class BOMDialog(wx.Dialog):
                 '#946500' if row.status in ('Suggested','Multiple exact IDs') or row.warnings else '#126a36'))
             self.table.SetItemTextColour(index,wx.Colour(color))
         self.sort_rows()
-        self.status.SetLabel('{} fitted / {} groups; {} excluded; {} required; {} assignments; {} exclusion groups staged'.format(
-            len(self.components),len(self.rows),self.skipped,len(self.components)*copies,len(self.staged),len(self.staged_exclusions)))
+        from collections import Counter
+        counts=Counter(row.status for row in self.rows)
+        order=('Exact ID','Multiple exact IDs','Suggested','Review only','Missing','Conflict','ID not found')
+        labels=' | '.join('{} {}'.format(counts.pop(k,0),k) for k in order)
+        if counts: labels+=' | '+' | '.join('{} {}'.format(v,k) for k,v in sorted(counts.items()))
+        self.status.SetLabel('{} fitted / {} groups; {} excluded; {} required; {} assignments; {} exclusion groups staged\n{}'.format(
+             len(self.components),len(self.rows),self.skipped,len(self.components)*copies,len(self.staged),len(self.staged_exclusions),labels))
+        self.Layout()
         self.details.SetValue(self.warning_text())
         i=next((i for i,row in enumerate(self.rows) if self.key(row)==selected_key),-1)
         if 0<=i<len(self.rows):

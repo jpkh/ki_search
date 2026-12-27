@@ -1,6 +1,7 @@
 """Explicit transactional API for staged inventory mutations (not yet a full remote client).
 No arbitrary SQL, imports, deletion, stock-consumption accounting, or silent retries.
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -13,11 +14,11 @@ from urllib.parse import urlsplit, parse_qs
 
 from _ki_search_runtime import inventory_backend as read_api
 from _ki_search_runtime import part_metadata as metadata
-from _ki_search_runtime import footprint_aliases
+from _ki_search_runtime import footprint_aliases, csv_ingest, qrscan_core
 
 ACTIONS = ("lot.location", "lot.split", "location.create", "location.update",
-           "footprint.alias", "part.footprint")
-MAX_REQUEST = 65536
+           "footprint.alias", "part.footprint", "import.csv")
+MAX_REQUEST = 6 * 1024 * 1024
 
 
 class Conflict(ValueError):
@@ -30,6 +31,12 @@ def digest(obj):
 
 
 def init_write_schema(conn):
+    if 'lot_uid' not in {r[1] for r in conn.execute('PRAGMA table_info(components)')}:
+        conn.execute('ALTER TABLE components ADD COLUMN lot_uid TEXT')
+    conn.execute("UPDATE components SET lot_uid=lower(hex(randomblob(16))) WHERE lot_uid IS NULL")
+    conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS inventory_lot_uid ON components(lot_uid)')
+    conn.execute("CREATE TRIGGER IF NOT EXISTS inventory_lot_uid_insert AFTER INSERT ON components WHEN NEW.lot_uid IS NULL BEGIN UPDATE components SET lot_uid=lower(hex(randomblob(16))) WHERE rowid=NEW.rowid; END")
+    conn.execute('CREATE TABLE IF NOT EXISTS inventory_import_files (import_id INTEGER PRIMARY KEY, content BLOB NOT NULL)')
     conn.execute("CREATE TABLE IF NOT EXISTS inventory_requests ("
                  "request_id TEXT PRIMARY KEY, digest TEXT NOT NULL, "
                  "response TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
@@ -52,8 +59,8 @@ def get_lot(conn,rowid):
 def lot_state(conn,rowid):
     # Derive quantity by named column, independently of schema column order.
     result=get_lot(conn,rowid)
-    qty=conn.execute("SELECT order_qty,location_id FROM components WHERE rowid=?",(rowid,)).fetchone()
-    result.update(quantity=qty[0], location_id=qty[1])
+    qty=conn.execute("SELECT order_qty,location_id,lot_uid FROM components WHERE rowid=?",(rowid,)).fetchone()
+    result.update(quantity=qty[0], location_id=qty[1],lot_uid=qty[2])
     return result
 
 
@@ -124,6 +131,18 @@ def split(conn,rowid,new_qty):
 
 
 def perform(conn,action,p):
+    if action=='import.csv':
+        expect_keys(p,('file_name','supplier','content'))
+        filename=text(p['file_name'],'file name',255)
+        supplier=text(p['supplier'],'supplier',8)
+        raw=base64.b64decode(p['content'],validate=True)
+        if not 0<len(raw)<=4*1024*1024: raise ValueError('CSV too large or empty.')
+        try: result=csv_ingest.ingest(conn,filename,raw,supplier)
+        except RuntimeError as exc: raise Conflict(str(exc)) from None
+        if not result['added']: raise ValueError('No valid rows to import.')
+        import_id=conn.execute('SELECT rowid FROM imports WHERE file_name=?',(filename,)).fetchone()[0]
+        conn.execute('INSERT INTO inventory_import_files VALUES (?,?)',(import_id,raw))
+        return result
     if action=="lot.location":
         expect_keys(p,("rowid","etag","location_id"))
         rowid=integer(p["rowid"],"lot ID")
@@ -231,12 +250,48 @@ def make_handler(db,read_token,write_token=None):
                 if parsed.path=="/v3/capabilities":
                     self.reply(200,{"writable":self.authorized(write_token),
                                     "actions":list(ACTIONS) if self.authorized(write_token) else [],
-                                    "status":"staged","import_and_qr_write":False})
+                                    "status":"staged","import_and_qr_write":True})
                     return
+                if parsed.path=="/v3/search":
+                    if not self.authorized(write_token):
+                        self.reply(403,{"error":"Write access required"});return
+                    term=parse_qs(parsed.query).get('q',[''])[0]
+                    with closing(read_api._connect(db)) as conn:
+                        conn.execute('BEGIN')
+                        rows=[list(r) for r in read_api.search(db,term,connection=conn)]
+                        states={str(r[0]):lot_state(conn,r[0]) for r in rows}
+                        aliases=footprint_aliases.aliases_in(conn)
+                        known=[r[0] for r in conn.execute("SELECT footprint FROM part_metadata WHERE footprint_status IN ('standard_package','manual_verified') AND footprint<>'' GROUP BY footprint ORDER BY count(*) DESC,footprint")]
+                        for row in rows:
+                            if row[13]: row[13]=str(row[13]).replace(chr(92),'/').rsplit('/',1)[-1]
+                    self.reply(200,{'rows':rows,'states':states,'aliases':aliases,'known_footprints':known})
+                    return
+                if parsed.path=="/v3/qr-candidates":
+                    if not self.authorized(write_token):
+                        self.reply(403,{"error":"Write access required"});return
+                    query=parse_qs(parsed.query)
+                    pc=query.get('pc',[''])[0];pm=query.get('pm',[''])[0]
+                    if not (pc or pm) or max(len(pc),len(pm))>256: raise ValueError('Invalid QR query')
+                    with closing(read_api._connect(db)) as conn:
+                        conn.execute('BEGIN')
+                        rows=[list(r) for r in qrscan_core.find_candidates(conn,pc,pm) if conn.execute("SELECT "+metadata.SUPPLIER_SQL+" FROM components c LEFT JOIN imports i ON i.rowid=c.import_id WHERE c.rowid=?",(r[0],)).fetchone()[0] in ('LC','LCSC')]
+                        for row in rows:
+                            if row[4]: row[4]=str(row[4]).replace(chr(92),'/').rsplit('/',1)[-1]
+                        states={str(r[0]):lot_state(conn,r[0]) for r in rows}
+                    self.reply(200,{'rows':rows,'states':states});return
+                if parsed.path=="/v3/locations":
+                    if not self.authorized(write_token):
+                        self.reply(403,{"error":"Write access required"});return
+                    with closing(read_api._connect(db)) as conn:
+                        conn.execute('BEGIN')
+                        rows=conn.execute("SELECT id,code,COALESCE(name,''),COALESCE(disabled,0) FROM locations ORDER BY disabled,id").fetchall()
+                        states={str(r[0]):location_state(conn,r[0]) for r in rows}
+                    self.reply(200,{'locations':rows,'states':states});return
                 query=parse_qs(parsed.query)
                 if set(query)!={"id"} or len(query["id"])!=1:
                     raise ValueError("Expected id.")
                 ident=integer(int(query["id"][0]),"ID")
+                if not write_token: self.reply(403,{"error":"Write access not enabled"});return
                 with closing(read_api._connect(db)) as conn:
                     if parsed.path=="/v3/lot-state": result=lot_state(conn,ident)
                     elif parsed.path=="/v3/location-state": result=location_state(conn,ident)

@@ -42,7 +42,7 @@ runtime="$here/runtime"
 mkdir -p "$dir/app/runtime"
 chmod 700 "$dir" "$dir/app" "$dir/app/runtime"
 for f in inventory_server.py write_api.py windows_service.py; do cp "$here/$f" "$dir/app/$f"; done
-for f in inventory_backend.py part_metadata.py footprint_aliases.py; do cp "$runtime/$f" "$dir/app/runtime/$f"; done
+for f in inventory_backend.py part_metadata.py footprint_aliases.py csv_ingest.py qrscan_core.py package_codes.py config.py client_config.py; do cp "$runtime/$f" "$dir/app/runtime/$f"; done
 "$python" -B "$dir/app/inventory_server.py" init --source "$source_db" --data-dir "$dir/data" \
     --bind "$bind" --port "$port" "${allow[@]}" "${write[@]}"
 "$python" -B "$dir/app/inventory_server.py" check --data-dir "$dir/data"

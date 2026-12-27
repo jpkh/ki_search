@@ -150,6 +150,52 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(c.execute("PRAGMA integrity_check").fetchone()[0],'ok')
             self.assertEqual(c.execute("SELECT SUM(order_qty) FROM components").fetchone()[0],11000)
 
+    def test_full_remote_clients_import_receiving_and_conflict(self):
+        from _ki_search_runtime.qrscan_core import RemoteScanSession
+        c=srv.backend.RemoteInventory(self.url,token=self.write)
+        other=srv.backend.RemoteInventory(self.url,token=self.write)
+        ro=srv.backend.RemoteInventory(self.url,token=self.read)
+        self.assertTrue(c.capabilities()['writable'])
+        self.assertFalse(ro.capabilities()['writable'])
+        a,aliases,states,known=c.editable_search('*')
+        b,_,other_states,_=other.editable_search('*')
+        self.assertEqual(a,b);self.assertEqual(states,other_states)
+        state=states['1'];uid=state['lot_uid'];self.assertEqual(len(uid),32)
+        c.mutate('lot.location',{'rowid':1,'etag':state['etag'],'location_id':2})
+        with self.assertRaisesRegex(RuntimeError,'409'):
+            other.mutate('lot.location',{'rowid':1,'etag':other_states['1']['etag'],'location_id':1})
+        source=self.root/'LCSC__WM999123_test.csv'
+        source.write_text('LCSC Part Number,Manufacture Part Number,Manufacturer,Package,Description,Quantity,Unit Price($),Ext.Price($)\nC900001,MPN,Maker,402,75R resistor,200,0.01,2\n',encoding='utf-8')
+        raw=source.read_bytes();self.assertEqual(c.import_csv(source,'LCSC')['added'],1)
+        self.assertEqual(source.read_bytes(),raw)
+        with self.assertRaisesRegex(RuntimeError,'409'):other.import_csv(source,'LCSC')
+        dupe=self.root/'LCSC__WM999123_reexport.csv';dupe.write_bytes(raw+b'\n')
+        with self.assertRaisesRegex(RuntimeError,'409'):other.import_csv(dupe,'LCSC')
+        rows,_,state_map,_=other.editable_search('C900001')
+        self.assertEqual(rows[0][4],'0402');self.assertEqual(rows[0][7],200)
+        new_id=rows[0][0];new_state=state_map[str(new_id)]
+        self.assertIsNone(new_state['location_id']);self.assertNotEqual(new_state['lot_uid'],uid)
+        qr=RemoteScanSession(other,1,'BU1',dry_run=True)
+        msg,prompt=qr.submit('{pc:C900001,on:WM999123,qty:200}')
+        self.assertIsNone(prompt);self.assertIn('DRY-RUN',' '.join(msg))
+        qr.set_dry_run(False);msg,prompt=qr.submit('{pc:C900001,on:WM999123,qty:200}')
+        self.assertIsNone(prompt);self.assertEqual(qr.counters['updated'],1)
+        msg,_=qr.submit('{pc:C900001,on:WM999123,qty:200}')
+        self.assertEqual(qr.counters['already'],1)
+        rows,_,states,_=other.editable_search('C900001');state=states[str(new_id)]
+        other.mutate('lot.split',{'rowid':new_id,'etag':state['etag'],'new_qty':100})
+        qr.set_location(2,'BU2');msgs,prompt=qr.submit('{pc:C900001,on:WM999123,qty:100}')
+        self.assertIsNotNone(prompt);self.assertEqual(qr.counters['updated'],1)
+        qr.submit('n');self.assertEqual(qr.counters['updated'],1)
+        with closing(sqlite3.connect(self.db)) as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*),COUNT(DISTINCT lot_uid),SUM(order_qty) FROM components').fetchone(),(3,3,11200))
+            self.assertEqual(conn.execute('SELECT content FROM inventory_import_files').fetchone()[0],raw)
+            self.assertEqual(conn.execute('SELECT lot_uid FROM components WHERE rowid=1').fetchone()[0],uid)
+        backup=self.root/'full-backup.db';srv.checked_backup(self.db,backup)
+        with closing(sqlite3.connect(backup)) as conn:
+            self.assertEqual(conn.execute('SELECT content FROM inventory_import_files').fetchone()[0],raw)
+            self.assertEqual(conn.execute('PRAGMA integrity_check').fetchone()[0],'ok')
+
     def test_read_only_default_and_no_public_bind(self):
         for addr in ('0.0.0.0','8.8.8.8','10.10.0.1'):
             with self.assertRaises(ValueError): srv.validate_bind(addr,False)

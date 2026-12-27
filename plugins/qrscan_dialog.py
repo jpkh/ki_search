@@ -17,12 +17,12 @@
 import wx
 
 from .importer import get_locations
-from .qrscan_core import ScanSession, QR_LIKE_RE
+from .qrscan_core import ScanSession, RemoteScanSession, QR_LIKE_RE
 from .settings import save_options
 
 
 class ScanQRDialog(wx.Dialog):
-    def __init__(self, parent, db_path, options):
+    def __init__(self, parent, db_path, options, remote_client=None):
         super().__init__(parent, title='Scan QR — add components to a location',
                          size=(1000, 560))
         self.db_path = db_path
@@ -44,7 +44,8 @@ class ScanQRDialog(wx.Dialog):
         right.Add(wx.StaticText(panel, label='Location:'),
                   flag=wx.LEFT | wx.TOP, border=10)
 
-        self.locations = get_locations(db_path)  # (id, code, name, disabled)
+        self.locations = [r for r in remote_client.locations() if not r[3]] if remote_client else get_locations(db_path)  # (id, code, name, disabled)
+        if not self.locations: raise ValueError("Create an active storage location first.")
         self.loc_ids = [loc[0] for loc in self.locations]
         choices = ['{} — {}'.format(code, name) if name else code
                    for _id, code, name, _d in self.locations]
@@ -114,10 +115,10 @@ class ScanQRDialog(wx.Dialog):
         # Session starts with the preselected location.
         self._loc_id = self.loc_ids[index]
         self._loc_code = self.locations[index][1]
-        self.session = ScanSession(db_path, self._loc_id, self._loc_code)
+        self.session = RemoteScanSession(remote_client,self._loc_id,self._loc_code) if remote_client else ScanSession(db_path, self._loc_id, self._loc_code)
 
         self.text.Bind(wx.EVT_TEXT_ENTER, self.on_enter)
-        self._append('Database: {}'.format(db_path))
+        self._append('Remote server' if remote_client else 'Database: {}'.format(db_path))
         self._append('Location: {}'.format(self._loc_code))
         self._append('Scan bags now. Scans and answers are typed in this box; '
                      'press Enter after each one.')

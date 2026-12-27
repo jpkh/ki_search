@@ -61,7 +61,7 @@ New-Item -ItemType Directory -Path $app,$runtime -Force | Out-Null
 $runtimeSource=Join-Path $PSScriptRoot 'runtime'
 if(-not (Test-Path $runtimeSource)){$runtimeSource=Join-Path (Split-Path $PSScriptRoot -Parent) 'plugins'}
 foreach($f in @('inventory_server.py','write_api.py','windows_service.py')){Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $app $f)}
-foreach($f in @('inventory_backend.py','part_metadata.py','footprint_aliases.py')){Copy-Item -LiteralPath (Join-Path $runtimeSource $f) -Destination (Join-Path $runtime $f)}
+foreach($f in @('inventory_backend.py','part_metadata.py','footprint_aliases.py','csv_ingest.py','qrscan_core.py','package_codes.py','config.py','client_config.py')){Copy-Item -LiteralPath (Join-Path $runtimeSource $f) -Destination (Join-Path $runtime $f)}
 $argsInit=@('-B',(Join-Path $app 'inventory_server.py'),'init','--source',(Resolve-Path -LiteralPath $SourceDb).Path,'--data-dir',$data,'--bind',$Bind,'--port',"$Port")
 if($AllowPrivateHttp){$argsInit+='--allow-private-http'}
 if($EnableWrite){$argsInit+='--enable-write'}
