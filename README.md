@@ -6,6 +6,16 @@ A KiCad PCB-editor plugin that searches a local SQLite components database
 directly inside pcbnew. Click a supplier part number in the results to open
 its page on the supplier's site (LCSC or DigiKey).
 
+## Version 1.1.8 - local test build (2026-12-27)
+
+- Local SQLite or read-only remote inventory preview.
+- Trusted part footprint metadata and compact searchable footprint picker.
+- PCB Editor BOM review and explicitly confirmed schematic field writeback.
+- No footprint, value, wiring or routing changes from BOM review.
+- Verified on Windows with KiCad 10.0.5; older KiCad and other operating
+  systems have not been retested for this build. The standalone launcher and
+  development server remain source-repository tools, outside the PCM ZIP.
+
 ## Features
 
 - Full-text search across LCSC part number, manufacturer part number,
