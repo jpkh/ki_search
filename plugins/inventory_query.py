@@ -72,5 +72,14 @@ def filter_rows(rows,query,aliases=None):
 
 
 def filter_parts(parts,query):
-    return [p for p in parts if matches(query,p.package,p.footprint,p.description,
-            (p.pn,p.mpn,p.maker,p.package,p.footprint,p.description,p.supplier,*p.locations),p.mpn,p.maker)]
+    # Search each original lot before displaying one deduplicated part identity.
+    # Never discard a match just because descriptions/packages differ across orders.
+    # AND terms must match within a single lot, not be assembled across different lots.
+    out=[]
+    for p in parts:
+        if p.lot_rows:
+            found=any(matches(query,r[4],r[5],r[6],tuple(r[i] for i in (1,2,3,4,5,6,7,8,9,10,14))+(p.supplier,),r[2],r[3]) for r in p.lot_rows)
+        else:
+            found=matches(query,p.package,p.footprint,p.description,(p.pn,p.mpn,p.maker,p.package,p.footprint,p.description,p.supplier,*p.locations),p.mpn,p.maker)
+        if found:out.append(p)
+    return out

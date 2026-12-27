@@ -20,7 +20,7 @@ def component_signature(row):
 
 
 def candidate_signature(p):
-    return (p.supplier,p.pn,p.mpn,p.maker,p.package,p.footprint,p.description)
+    return (p.supplier,p.pn,p.mpn,p.maker,p.package,p.footprint,p.description,p.metadata_variants)
 
 
 class BOMDialog(wx.Dialog):
@@ -252,7 +252,7 @@ class BOMDialog(wx.Dialog):
             lines.append('Staged: '+selected.supplier+' '+selected.pn+' | '+selected.mpn)
         lines.extend('{} {} | {} | {} | {} | Est. located {} | Unlocated purchases {} | Locations {} | {} | {}'.format(
             p.supplier,p.pn,p.mpn,p.maker,p.package,p.located,p.unlocated,
-            ', '.join(p.locations) or '(none)',p.reason,p.description) for p in row.candidates)
+            ', '.join(p.locations) or '(none)','; '.join(x for x in (p.reason,p.metadata_warning) if x),p.display_description) for p in row.candidates)
         if not row.candidates:
             lines.append('No candidate. Use Find other part or verify the schematic fields.')
         self.details.SetValue('\n'.join(lines)+'\n\n'+self.warning_text())

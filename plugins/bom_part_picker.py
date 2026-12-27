@@ -99,7 +99,7 @@ class PartPicker(wx.Dialog):
         self.table.DeleteAllItems()
         for i,p in enumerate(self.shown):
             self.table.InsertItem(i,p.supplier)
-            for col,value in enumerate((p.pn,p.mpn,p.maker,p.package,p.footprint,p.located,p.unlocated,p.description,p.reason),1):
+            for col,value in enumerate((p.pn,p.mpn,p.maker,p.package,p.footprint,p.located,p.unlocated,p.display_description,'; '.join(x for x in (p.reason,p.metadata_warning) if x)),1):
                 self.table.SetItem(i,col,str(value))
         self.shown=self.sorter.apply(self.table,self.shown,(6,7))
         self.count.SetLabel('{} matching parts | {}'.format(len(self.shown),'All inventory' if self.all_check.GetValue() else 'BOM candidates'))
@@ -112,7 +112,7 @@ class PartPicker(wx.Dialog):
         i=self.table.GetFirstSelected()
         p=self.shown[i] if 0<=i<len(self.shown) else None
         self.ok.Enable(p is not None)
-        self.detail.SetValue('{} | {}\n{}\n{}'.format(p.pn,p.mpn,p.description,p.reason) if p else '')
+        self.detail.SetValue('{} | {}\n{}\n{}'.format(p.pn,p.mpn,p.display_description,'; '.join(x for x in (p.reason,p.metadata_warning) if x)) if p else '')
 
     def accept(self,event=None):
         i=self.table.GetFirstSelected()

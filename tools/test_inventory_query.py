@@ -70,6 +70,28 @@ class QueryTest(unittest.TestCase):
                     self.assertEqual(json.loads(opt.read_text())['db_path'],'test-folder')
                 finally:d2.Destroy()
 
+    def test_grouped_picker_matches_original_lots(self):
+        rs=[row(1,'C25133','0402WGF750JTCE','0402','75\u03a9 Thick Film Resistors',10000),
+            row(2,'C25133','0402WGF750JTCE','0402','75\u03a9 Thick Film Resistor',10000),
+            row(3,'C25133','0402WGF750JTCE','0402','75\u03a9 Thick Film Resistor',11000),
+            row(4,'C4275','OTHER75','0603','75\u03a9 50V Resistor',5000),
+            row(5,'C4275','OTHER75','0603','75\u03a9 75V Resistor',5000),
+            row(6,'C_CONFLICT','WRONG','0603','75\u03a9 Resistor',40),
+            row(7,'C_CONFLICT','WRONG','0402','100\u03a9 Resistor',50)]
+        ps=core.catalog(rs)
+        for q in ('75R','75R 0402','0402 75R','75R 0603','C25133','100R 0402'):
+            self.assertEqual({r[1] for r in query.filter_rows(rs,q)},{p.pn for p in query.filter_parts(ps,q)},q)
+        self.assertEqual([p.pn for p in query.filter_parts(ps,'75R 0402')],['C25133'])
+        self.assertEqual(query.filter_parts(ps,'75R 0402')[0].unlocated,31000)
+        app=wx.GetApp() or wx.App(False)
+        d=picker.PartPicker(None,'R17,R35',ps,'75R')
+        try:
+            self.assertEqual({p.pn for p in d.shown},{'C25133','C4275','C_CONFLICT'})
+            d.search.SetValue('75R 0402');wx.YieldIfNeeded()
+            self.assertEqual([p.pn for p in d.shown],['C25133'])
+            self.assertEqual(d.table.GetItemText(0,7),'31000')
+        finally:d.Destroy()
+
     def test_native_candidate_sort_and_selection(self):
         app=wx.GetApp() or wx.App(False)
         d=picker.PartPicker(None,'R1',core.catalog(self.fixtures()),'0R 0402')

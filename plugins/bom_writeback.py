@@ -14,7 +14,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-from .bom_core import field, norm, package_size, passive_kind, nominal, value_token, passive_value, voltage, regulator_conflict, generic_family
+from .bom_core import field, norm, package_size, passive_kind, nominal, value_token, passive_value, voltage, regulator_conflict, generic_family, passive_lot_conflict, lot_descriptions
 
 ALIASES = {
     'MPN': ('MPN','Mfg Part Nr','Manufacture Part Number','Manufacturer Part Number','Mfr Part Number'),
@@ -236,6 +236,8 @@ def prepare(board_path, assignments, exclusions=()):
         # purchasing fields. A different land-pattern ID alone remains a warning.
         mismatch=regulator_conflict(c,candidate) if generic_family(c)=='U' else ''
         if mismatch:raise ValueError(c.ref+': '+mismatch+'.')
+        lot_conflict=passive_lot_conflict(c,candidate) if passive_kind(c) else ''
+        if lot_conflict:raise ValueError(c.ref+': '+lot_conflict+'.')
         size=package_size(c.footprint)
         if size and candidate.package and size!=candidate.package:
             raise ValueError(c.ref+': selected inventory package differs from the PCB. No footprint edits are allowed.')
@@ -246,7 +248,8 @@ def prepare(board_path, assignments, exclusions=()):
             if len(vals)==1 and target not in vals:
                 raise ValueError(c.ref+': selected nominal value differs.')
             required=voltage(c.value) or voltage(field(c,'Voltage','Rated Voltage'))
-            actual=voltage(candidate.description) if kind=='C' else None
+            ratings=[voltage(d) for d in lot_descriptions(candidate)] if kind=='C' else []
+            actual=min(ratings) if ratings and all(v is not None for v in ratings) else None
             if kind=='C' and required is not None and actual is None:
                 raise ValueError(c.ref+': selected capacitor voltage rating is unknown; verify its rating manually.')
             if kind=='C' and required is not None and actual is not None and actual<required:

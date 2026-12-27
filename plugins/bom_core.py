@@ -36,6 +36,23 @@ class Candidate:
     unlocated: int
     locations: tuple
     reason: str
+    lot_rows: tuple = ()
+
+    @property
+    def metadata_variants(self):
+        return tuple(sorted({tuple(str(r[i] or '').strip() for i in (4,5,6)) for r in self.lot_rows}))
+
+    @property
+    def display_description(self):
+        if self.description:return self.description
+        return ' | '.join(d for d in lot_descriptions(self) if d)
+
+    @property
+    def metadata_warning(self):
+        variants=self.metadata_variants
+        if len({v[0] for v in variants})>1 or len({v[1] for v in variants})>1 or len({description_key(v[2]) for v in variants})>1:
+            return 'Lot metadata differs; verify supplier specifications'
+        return ''
 
 
 @dataclass(frozen=True)
@@ -134,6 +151,43 @@ def nominal(c):
     return value
 
 
+def description_key(text):
+    """Normalize harmless supplier wording, without conflating M/m or units."""
+    t=' '.join(str(text or '').split())
+    return re.sub(r'\b(resistor|capacitor|inductor)s?\b',lambda m:m.group(1).lower(),t,flags=re.I)
+
+
+def lot_descriptions(part):
+    variants=getattr(part,'metadata_variants',())
+    return tuple(sorted({v[2] for v in variants})) if variants else (part.description,)
+
+
+def lot_packages(part):
+    variants=getattr(part,'metadata_variants',())
+    return {v[0] for v in variants if v[0]} if variants else {part.package} - {''}
+
+
+def passive_values(description,kind):
+    return {passive_value(x.replace(' ',''),kind) for x in value_token(description,kind)} - {None}
+
+
+def passive_lot_conflict(c,p):
+    """Known incompatible purchase-lot specs must not be hidden by grouping."""
+    size=package_size(c.footprint)
+    if size and any(pkg!=size for pkg in lot_packages(p)):
+        return 'Inventory package differs'
+    kind=passive_kind(c)
+    target=nominal(c)
+    if not kind or target is None:return ''
+    required=voltage(c.value) or voltage(field(c,'Voltage','Rated Voltage'))
+    for desc in lot_descriptions(p):
+        vals=passive_values(desc,kind)
+        if vals and vals!={target}:return 'Inventory nominal value differs or conflicts'
+        actual=voltage(desc) if kind=='C' else None
+        if kind=='C' and required is not None and actual is not None and actual<required:return 'Inventory voltage rating below required'
+    return ''
+
+
 def catalog(rows):
     parts=defaultdict(list)
     for row in rows:
@@ -151,14 +205,16 @@ def catalog(rows):
         descriptions={str(r[6] or '').strip() for r in rs}
         pkg=next(iter(packages)) if len(packages)==1 else ''
         fp=next(iter(fps)) if len(fps)==1 else ''
-        desc=next(iter(descriptions)) if len(descriptions)==1 else ''
+        desc=min(descriptions) if len({description_key(d) for d in descriptions})==1 else ''
         located=unlocated=0
         locations=set()
         seen=set()
+        lots=[]
         for r in rs:
             if r[0] in seen:
                 continue
             seen.add(r[0])
+            lots.append(tuple(r))
             try:
                 qty=max(0,int(r[7] or 0))
             except (ValueError,TypeError):
@@ -169,7 +225,7 @@ def catalog(rows):
                 locations.add(loc)
             else:
                 unlocated += qty
-        result.append(Candidate(*ident,pkg,fp,desc,located,unlocated,tuple(sorted(locations)), ''))
+        result.append(Candidate(*ident,pkg,fp,desc,located,unlocated,tuple(sorted(locations)), '', tuple(lots)))
     return result
 
 
@@ -332,7 +388,7 @@ def regulator_requirement(c):
     return ldo,v
 
 
-def regulator_evidence(p):
+def _regulator_evidence_one(p):
     v=model_output(p.mpn,p.maker)
     is_ldo=bool(v is not None or re.search(LDO_RE,p.description,re.I))
     if re.search(NON_LDO_RE,p.description,re.I):return False,None
@@ -348,13 +404,29 @@ def regulator_evidence(p):
     return is_ldo,v
 
 
+def regulator_evidence(p):
+    # Inspect lot descriptions independently; conflicting supplier information
+    # cannot prove a common output voltage even if the MPN is identical.
+    from types import SimpleNamespace
+    evidence=[_regulator_evidence_one(SimpleNamespace(mpn=p.mpn,maker=p.maker,description=d)) for d in lot_descriptions(p)]
+    if not all(ldo for ldo,v in evidence):return False,None
+    outputs={v for ldo,v in evidence}
+    return True,next(iter(outputs)) if len(outputs)==1 else None
+
+
 def regulator_conflict(c,p):
     """Block known incompatible manual choices; sparse data remains manual review."""
     ldo,target=regulator_requirement(c)
-    actual_ldo,actual=regulator_evidence(p)
-    if ldo and re.search(NON_LDO_RE,p.description,re.I):return 'Selected part is not a linear regulator'
-    if target is not None and actual_ldo and actual is not None and actual!=target:
-        return 'Selected regulator output voltage differs'
+    from types import SimpleNamespace
+    for desc in lot_descriptions(p):
+        if ldo and re.search(NON_LDO_RE,desc,re.I):return 'Selected part is not a linear regulator'
+        actual_ldo,actual=_regulator_evidence_one(SimpleNamespace(mpn=p.mpn,maker=p.maker,description=desc))
+        if target is not None and actual_ldo and actual is not None and actual!=target:
+            return 'Selected regulator output voltage differs'
+        model_v=model_output(p.mpn,p.maker)
+        reported=output_voltage(desc)
+        if ldo and model_v is not None and reported is not None and model_v!=reported:
+            return 'Selected regulator lot voltage conflicts with model'
     return ''
 
 
@@ -401,11 +473,11 @@ def review_candidates(c,parts):
         if is_ldo and output is not None and actual_output==output:
             evidence.append('fixed output '+str(output)+'V');score+=12
         if kind:
-            vals={passive_value(v.replace(' ',''),kind) for v in value_token(p.description,kind)}-{None}
-            if target is None or vals!={target} or not re.search(FAMILY_PATTERNS[kind],p.description,re.I):continue
-            if kind=='L' and re.search(r'\b(?:ferrite beads?|common mode|coupled inductors?)\b',p.description,re.I):continue
-            rating=voltage(p.description) if kind=='C' else None
-            if kind=='C' and volts is not None and rating is not None and rating<volts:continue
+            descs=lot_descriptions(p)
+            if target is None or any(passive_values(d,kind)!={target} or not re.search(FAMILY_PATTERNS[kind],d,re.I) for d in descs):continue
+            if kind=='L' and any(re.search(r'\b(?:ferrite beads?|common mode|coupled inductors?)\b',d,re.I) for d in descs):continue
+            if passive_lot_conflict(c,p):continue
+            if p.metadata_warning:evidence.append(p.metadata_warning)
             if not (mapped or pkg or not partpkg):continue
             evidence.append('nominal value');score+=6
         elif freq is not None:
@@ -458,6 +530,9 @@ def match_group(group, parts, copies=1):
         target=nominal(c)
         volts=voltage(c.value) or voltage(field(c,'Voltage','Rated Voltage'))
         for p in hits:
+            if p.metadata_warning:warnings.append(p.metadata_warning)
+            lot_conflict=passive_lot_conflict(c,p) if kind else ''
+            if lot_conflict:warnings.append(lot_conflict)
             mismatch=regulator_conflict(c,p) if generic_family(c)=='U' else ''
             if mismatch:warnings.append(mismatch)
             if kind and target is not None:
@@ -479,7 +554,7 @@ def match_group(group, parts, copies=1):
         volts=voltage(c.value) or voltage(field(c,'Voltage','Rated Voltage'))
         if kind and size and target is not None:
             for p in parts:
-                if p.package!=size:
+                if p.package!=size or p.metadata_warning:
                     continue
                 desc=p.description
                 if kind=='R' and not re.search(r'\bresistors?\b',desc,re.I):

@@ -80,6 +80,23 @@ class BOMTest(unittest.TestCase):
         self.assertIn('Inventory footprint unverified',result.warnings)
         self.assertIn('Verify inductor current/DCR/type',result.warnings)
 
+    def test_lot_description_grouping_and_conflict(self):
+        target=core.Component('R17','75R',R,{})
+        rows=[row(1,'C25133','0402WGF750JTCE','0402',R,'62.5mW Thick Film Resistors 50V 75\u03a9 0402 Chip Resistor',10000),
+              row(2,'C25133','0402WGF750JTCE','0402',R,'62.5mW Thick Film Resistor 50V 75\u03a9 0402 Chip Resistor',11000)]
+        m=core.match_bom([target],rows)[0]
+        self.assertEqual(m.status,'Suggested');self.assertEqual(m.candidates[0].pn,'C25133')
+        self.assertEqual(m.candidates[0].unlocated,21000)
+        self.assertFalse(m.candidates[0].metadata_warning)
+        self.assertEqual(len(m.candidates[0].lot_rows),2)
+        changed=rows+[row(3,'C25133','0402WGF750JTCE','0402',R,'100\u03a9 Chip Resistor',10000)]
+        c=core.catalog(changed)[0]
+        self.assertTrue(c.metadata_warning);self.assertEqual(core.match_bom([target],changed)[0].status,'Missing')
+        self.assertTrue(core.passive_lot_conflict(target,c))
+        # True variations with a common nominal remain visible, review only.
+        changed=rows+[row(3,'C25133','0402WGF750JTCE','0402',R,'75\u03a9 25V Chip Resistor',1000)]
+        m=core.match_bom([target],changed)[0];self.assertEqual(m.status,'Review only');self.assertEqual(m.candidates[0].pn,'C25133')
+
     def test_fixed_ldo_candidates(self):
         fp='Package_TO_SOT_SMD:SOT-23-5'
         rows=[row(1,'C176944','AP2112K-1.8TRG1','SOT-25','','1.8V Positive Fixed Voltage Regulators - Linear',12),

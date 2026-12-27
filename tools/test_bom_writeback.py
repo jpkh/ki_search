@@ -65,6 +65,17 @@ class WritebackTest(unittest.TestCase):
             writer.prepare(str(self.board),[(c,p)])
         self.assertEqual(self.sch.read_bytes(),original)
 
+    def test_grouped_lot_conflicting_nominal_blocks_writeback(self):
+        self.sch.write_text(root(symbol(value='75R')))
+        original=self.sch.read_bytes()
+        rows=[(1,'C1','RES','Maker','0402',R,'75\u03a9 Resistor',100,0,0,'BU1',1,1,'order1.csv','LCSC','','',''),
+              (2,'C1','RES','Maker','0402',R,'100\u03a9 Resistor',100,0,0,'BU1',1,2,'order2.csv','LCSC','','','')]
+        p=core.catalog(rows)[0]
+        self.assertTrue(p.metadata_warning)
+        with self.assertRaisesRegex(ValueError,'nominal value differs'):
+            writer.prepare(str(self.board),[(part(value='75R'),p)])
+        self.assertEqual(self.sch.read_bytes(),original)
+
     def test_preview_apply_and_preserve_footprint(self):
         plan=writer.prepare(str(self.board),[(part(),candidate())])
         self.assertEqual(self.sch.read_bytes(),self.original)

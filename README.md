@@ -263,6 +263,10 @@ package, footprint, located/unlocated and description/evidence columns, plus
 quick-insert symbols. Resize picker columns to keep preferred widths between
 openings. Typing in either picker immediately searches all inventory, not
 just the suggested candidates; the All inventory checkbox controls scope.
+Search matches the original purchase lots before deduplicating part identities;
+minor singular/plural description variants no longer hide matching inventory.
+Material lot metadata differences are displayed as warnings, and known
+incompatible passive values/packages/ratings block writeback.
 Fixed-output LDO review requires regulator-type and output-voltage evidence;
 SOT-25/SOT-23-5 are coarse package-family aliases, not verified footprints.
 `LDO 0.9V` or `LDO 900mV` searches known output voltage, not input rating.
