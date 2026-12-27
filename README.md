@@ -75,6 +75,17 @@ came from through an internal import number (not shown in the UI);
 re-importing the same file — even renamed — is rejected. Prices keep their
 currency: `€` in the price fields is treated as EUR, anything else as USD.
 
+## Standalone inventory server (migration preview)
+
+Server source, Linux systemd and Windows SCM installer scripts, initial
+transactional write API and token setup instructions are in
+[server/README.md](server/README.md). Build the separate server installer
+ZIP using `python server/build-package.py --out server/dist/ki-search-server-preview.zip`.
+The server package is independent from the PCM plugin and does not contain
+any inventory DB or keys. Read-only is the default; v3 write preview is opt-in
+on a separate test copy. Plugin remote UI remains read-only until write
+integration, CSV/QR receiving and central cutover checks are completed.
+
 ## Remote inventory preview (development)
 
 Settings offers Local SQLite (the default, preserving the existing path) or
