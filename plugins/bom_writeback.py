@@ -1,4 +1,4 @@
-"""Guarded schematic metadata writeback. No PCB/footprint/value/net edits.
+"""Guarded schematic metadata and explicit BOM exclusion writeback. No PCB/footprint/value/net edits.
 Copyright (c) 2026 Jani Hirvinen, GPL-3.0.
 """
 from collections import Counter
@@ -182,18 +182,23 @@ class Plan:
     changes: tuple
     # (reference, actual field name, previous text, replacement text)
     selected_fields: dict
+    exclusions: tuple = ()
 
 
-def prepare(board_path, assignments):
-    """Read/preview only. assignments is an iterable of (Component, Candidate)."""
-    if not board_path or not assignments:
-        raise ValueError('Save the board and select a candidate first.')
+def prepare(board_path, assignments, exclusions=()):
+    """Preview exact procurement assignments and explicit BOM-only exclusions."""
+    assignments=tuple(assignments)
+    exclusions=tuple(exclusions)
+    if not board_path or not (assignments or exclusions):
+        raise ValueError('Save the board and select a candidate or BOM exclusion first.')
+    if any(candidate is None for _,candidate in assignments):
+        raise ValueError('Missing candidate for procurement assignment.')
     root=Path(board_path).with_suffix('.kicad_sch').resolve()
     data,targets,counts,refs=read_sheets(root)
     locked(data)
     edits={}; changes=[]; selected_fields={}; selected=set()
     root_uuid='/'+must_child(data[root][2],'uuid').value()
-    for c,candidate in assignments:
+    for c,candidate in assignments+tuple((c,None) for c in exclusions):
         # Native pcbnew footprint paths omit the schematic root UUID; some
         # board generators include it. Resolve only these two exact forms,
         # never a reference-only or suffix search. Track the canonical path
@@ -214,6 +219,19 @@ def prepare(board_path, assignments):
             node=symbol.child(name)
             if node and node.value()==value:
                 raise ValueError(c.ref+': schematic symbol is excluded or DNP.')
+        if candidate is None:
+            # Permit only the explicit, native in_bom yes -> no change. Never
+            # mark DNP or on_board, and do not infer missing legacy attributes.
+            flags={name:must_child(symbol,name) for name in ('in_bom','dnp','on_board')}
+            if any(len(flag.items)!=2 or not isinstance(flag.items[1],Atom) for flag in flags.values()):
+                raise ValueError(c.ref+': malformed schematic flags; edit manually.')
+            if any(flags[name].value()!=value for name,value in (('in_bom','yes'),('dnp','no'),('on_board','yes'))):
+                raise ValueError(c.ref+': BOM/DNP/on-board flags differ; refresh the PCB first.')
+            atom=flags['in_bom'].items[1]
+            edits.setdefault(path,[]).append((atom.start,atom.end,'no'))
+            changes.append((c.ref,'Exclude from BOM','No','Yes'))
+            selected_fields.setdefault(c.ref,set()).add('exclude_from_bom')
+            continue
         # A known incompatible passive cannot be assigned just by changing its
         # purchasing fields. A different land-pattern ID alone remains a warning.
         size=package_size(c.footprint)
@@ -295,7 +313,7 @@ def prepare(board_path, assignments):
         if text.encode('utf-8')!=raw:
             parse(text)
             updated[path]=text.encode('utf-8')
-    return Plan(root,{p:v[0] for p,v in data.items()},updated,tuple(changes),selected_fields)
+    return Plan(root,{p:v[0] for p,v in data.items()},updated,tuple(changes),selected_fields,tuple(c.ref for c in exclusions))
 
 
 def cli_path():
@@ -338,6 +356,8 @@ def structural(tree,selected):
 def candidate_fields(tree,changes):
     lookup={c.get('ref'):c for c in tree.findall('./components/comp')}
     for ref,name,_,desired in changes:
+        if name=='Exclude from BOM':
+            continue  # checked against native XML below
         c=lookup.get(ref)
         if c is None:
             raise ValueError('Assigned reference is missing in staged netlist.')
@@ -345,6 +365,21 @@ def candidate_fields(tree,changes):
         vals += [x.get('value','') for x in c.findall('./property') if x.get('name')==name]
         if desired not in vals or any(x!=desired for x in vals):
             raise ValueError(ref+': metadata was not preserved by KiCad export.')
+
+
+def check_exclusions(before,after,refs):
+    """KiCad XML retains excluded symbols and nets; only the marker may change."""
+    for ref in refs:
+        for tree,expected in ((before,False),(after,True)):
+            comps=[c for c in tree.findall('./components/comp') if c.get('ref')==ref]
+            if len(comps)!=1:
+                raise ValueError(ref+': exclusion target is missing or ambiguous in the native netlist.')
+            props=[p for p in comps[0].findall('property') if p.get('name')=='exclude_from_bom']
+            if expected:
+                if len(props)!=1 or props[0].attrib!={'name':'exclude_from_bom'} or list(props[0]) or (props[0].text or '').strip():
+                    raise ValueError(ref+': native KiCad exclusion marker was not set.')
+            elif props:
+                raise ValueError(ref+': native KiCad already excludes this symbol; refresh PCB.')
 
 
 def validate(plan):
@@ -367,6 +402,7 @@ def validate(plan):
             (stage/path.relative_to(plan.root.parent)).write_bytes(raw)
         after=export_xml(exe,staged_root,tmp/'after.xml')
         candidate_fields(after,plan.changes)
+        check_exclusions(before,after,plan.exclusions)
         if structural(before,plan.selected_fields)!=structural(after,plan.selected_fields):
             raise ValueError('KiCad netlist changed outside the selected metadata; no project edits made.')
 

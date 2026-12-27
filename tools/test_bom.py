@@ -150,6 +150,14 @@ class BOMTest(unittest.TestCase):
             self.assertTrue(d.apply_btn.IsEnabled())
             d.clear()
             self.assertFalse(d.staged)
+            d.table.Select(0)
+            d.exclude()
+            self.assertEqual(len(d.staged_exclusions),1)
+            self.assertEqual(d.table.GetItemText(0,4),'Exclude staged')
+            self.assertTrue(d.apply_btn.IsEnabled())
+            self.assertFalse(d.choose_btn.IsEnabled())
+            d.clear()
+            self.assertFalse(d.staged_exclusions)
         finally:
             d.closed=True
             d.Destroy()

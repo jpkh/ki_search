@@ -74,6 +74,32 @@ class WritebackTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'R2: ambiguous MPN'):
             writer.prepare(str(self.board),[(part(ref='R2',path='/root/s2'),candidate())])
 
+    def test_stage_bom_exclusion_only(self):
+        flags='(in_bom yes) (dnp no) (on_board yes)'
+        self.sch.write_text(root(symbol(extra=flags)+symbol(ref='R2',uid='s2',extra=flags)))
+        original=self.sch.read_bytes()
+        plan=writer.prepare(str(self.board),[(part(),candidate())],[part(ref='R2',path='/s2')])
+        self.assertIn(('R2','Exclude from BOM','No','Yes'),plan.changes)
+        self.assertEqual(plan.exclusions,('R2',))
+        self.assertEqual(self.sch.read_bytes(),original)
+        self.assertIn(b'(in_bom no) (dnp no) (on_board yes)',plan.updated[self.sch])
+        self.assertEqual(plan.updated[self.sch].count(b'(in_bom no)'),1)
+        with self.assertRaises(ValueError):
+            writer.prepare(str(self.board),[(part(),candidate())],[part(path='/s1')])
+        for bad in ('(in_bom no) (dnp no) (on_board yes)', '(in_bom yes) (dnp yes) (on_board yes)', '(in_bom yes) (dnp no) (on_board no)', '(in_bom yes)'):
+            self.sch.write_text(root(symbol(extra=bad)))
+            with self.assertRaises(ValueError):
+                writer.prepare(str(self.board),[],[part()])
+
+    def test_native_exclusion_validation(self):
+        import xml.etree.ElementTree as ET
+        before=ET.fromstring('<export><components><comp ref="R1"><value>10k</value></comp></components><nets><net><node ref="R1"/></net></nets></export>')
+        after=ET.fromstring('<export><components><comp ref="R1"><value>10k</value><property name="exclude_from_bom"/></comp></components><nets><net><node ref="R1"/></net></nets></export>')
+        writer.check_exclusions(before,after,('R1',))
+        with self.assertRaises(ValueError):
+            writer.check_exclusions(before,before,('R1',))
+        self.assertEqual(writer.structural(before,{'R1':{'exclude_from_bom'}}),writer.structural(after,{'R1':{'exclude_from_bom'}}))
+
     def test_native_rootless_uuid_paths(self):
         plan=writer.prepare(str(self.board),[(part(path='/s1'),candidate())])
         self.assertIn(('R1','LCSC','','C_TEST'),plan.changes)

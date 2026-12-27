@@ -253,9 +253,14 @@ assignments are warnings only. Unsaved schematic changes are not visible.
 Searching and suggestions are read-only. Double-click a BOM row to choose an
 inventory candidate, or use **Find other part** for manual search. Selections
 are staged in memory. **Preview / apply to schematic...** lists exact field
-changes and requires confirmation. Writeback updates only MPN, manufacturer
-and LCSC/DigiKey/Mouser purchasing fields in the saved schematic; it never
-changes footprints, values, net connections, the PCB or inventory. Definite
+changes and requires confirmation. Procurement writeback updates only MPN, manufacturer
+and LCSC/DigiKey/Mouser purchasing fields in the saved schematic. To exclude
+test points or other non-purchased board features, select their BOM row and
+click **Exclude from BOM**. All references on the row are staged, not removed
+until you confirm **Preview / apply to schematic...** and synchronize with F8.
+**Clear selection** cancels a staged exclusion. Only the native `in_bom` flag
+is changed, never DNP or on-board flags. The symbol stays fitted on the board.
+Neither action changes footprints, values, net connections, the PCB or inventory. Definite
 passive package/value/voltage conflicts, stale metadata, open schematic locks,
 missing UUID links, reused sheets and multi-unit references block the write.
 The project-local backup directory is verified before replacement, and native
