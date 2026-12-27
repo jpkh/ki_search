@@ -180,12 +180,14 @@ class SearchDialog(wx.Dialog):
                 url=self.options.get('remote_url','')
                 allow=self.options.get('remote_private_http',False)
                 load=lambda: RemoteInventory(url,allow).search('*')
+                scope=('remote',url.rstrip('/'))
             else:
                 path=self.get_database_path()
                 if not self._ensure_database(path):
                     return
                 load=lambda: inventory_search(path,'*')
-            dialog=BOMDialog(self,board_snapshot,load)
+                scope=('local',os.path.normcase(os.path.abspath(path)))
+            dialog=BOMDialog(self,board_snapshot,load,scope)
             wx.CallAfter(lambda: dialog.Raise() if not dialog.closed else None)
             dialog.ShowModal()
         except Exception as exc:

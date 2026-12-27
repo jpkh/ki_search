@@ -1,13 +1,28 @@
 """BOM review and explicitly confirmed schematic metadata assignments."""
 import threading
+import os
+from pathlib import Path
 import wx
 from .bom_core import match_bom, catalog, with_reason, package_size, availability_warning
 from .bom_board import saved_schematic_check
 from . import bom_writeback
 
+# Per PCB Editor process only, scoped to saved board and inventory source.
+# Retained drafts are never applied automatically and never stored on disk.
+_DRAFTS={}
+
+
+def component_signature(row):
+    return tuple(sorted((c.ref,c.path,c.value,c.footprint,tuple(sorted(c.fields.items())))
+                        for c in row.components))
+
+
+def candidate_signature(p):
+    return (p.supplier,p.pn,p.mpn,p.maker,p.package,p.footprint,p.description)
+
 
 class BOMDialog(wx.Dialog):
-    def __init__(self,parent,board_snapshot,load_inventory):
+    def __init__(self,parent,board_snapshot,load_inventory,draft_scope=None):
         super().__init__(parent,title='KI-Search | BOM review',size=(1320,690))
         self.board_path,self.components,self.skipped=board_snapshot
         self.load_inventory=load_inventory
@@ -18,6 +33,9 @@ class BOMDialog(wx.Dialog):
         self.applied=False
         self.staged={}
         self.staged_exclusions=set()
+        self.draft_key=(os.path.normcase(os.path.abspath(self.board_path)),draft_scope) if self.board_path and Path(self.board_path).is_file() and draft_scope is not None else None
+        self.draft_notice=''
+        self.lock_paths=(Path(self.board_path).with_suffix('.kicad_sch').resolve(),) if self.board_path else ()
         box=wx.BoxSizer(wx.VERTICAL)
         top=wx.BoxSizer(wx.HORIZONTAL)
         top.Add(wx.StaticText(self,label='Boards:'),0,wx.ALIGN_CENTER_VERTICAL|wx.RIGHT,5)
@@ -26,6 +44,8 @@ class BOMDialog(wx.Dialog):
         self.status=wx.StaticText(self,label='Loading inventory and checking saved schematic...')
         top.Add(self.status,1,wx.ALIGN_CENTER_VERTICAL)
         box.Add(top,0,wx.EXPAND|wx.ALL,10)
+        self.lock_notice=wx.StaticText(self,label='Close schematic before applying. Draft remains in this PCB Editor session.')
+        box.Add(self.lock_notice,0,wx.EXPAND|wx.LEFT|wx.RIGHT|wx.BOTTOM,10)
         self.table=wx.ListCtrl(self,style=wx.LC_REPORT|wx.LC_SINGLE_SEL)
         for i,(name,width) in enumerate((
             ('References',175),('Value',105),('Footprint',245),('Required',70),
@@ -42,8 +62,9 @@ class BOMDialog(wx.Dialog):
         self.exclude_btn=wx.Button(self,label='Exclude from BOM')
         self.exclude_btn.SetToolTip('Stage all references on the selected row for native schematic BOM exclusion (not DNP). Preview and apply to confirm.')
         self.clear_btn=wx.Button(self,label='Clear selection')
+        self.discard_btn=wx.Button(self,label='Discard draft')
         self.apply_btn=wx.Button(self,label='Preview / apply to schematic...')
-        for btn in (self.choose_btn,self.search_btn,self.exclude_btn,self.clear_btn,self.apply_btn):
+        for btn in (self.choose_btn,self.search_btn,self.exclude_btn,self.clear_btn,self.discard_btn,self.apply_btn):
             btn.Disable()
             controls.Add(btn,0,wx.RIGHT,8)
         controls.AddStretchSpacer(1)
@@ -58,11 +79,14 @@ class BOMDialog(wx.Dialog):
         self.search_btn.Bind(wx.EVT_BUTTON,self.search)
         self.exclude_btn.Bind(wx.EVT_BUTTON,self.exclude)
         self.clear_btn.Bind(wx.EVT_BUTTON,self.clear)
+        self.discard_btn.Bind(wx.EVT_BUTTON,self.discard)
         self.apply_btn.Bind(wx.EVT_BUTTON,self.preview)
         self.copies.Bind(wx.EVT_SPINCTRL,self.recalculate)
         self.table.Bind(wx.EVT_LIST_ITEM_SELECTED,self.on_select)
-        self.table.Bind(wx.EVT_LIST_ITEM_ACTIVATED,self.choose)
+        self.table.Bind(wx.EVT_LIST_ITEM_ACTIVATED,self.activate_row)
+        self.Bind(wx.EVT_ACTIVATE,self.on_activate)
         self.sch_warnings=[]
+        self.refresh_lock_notice()
         wx.CallAfter(self.start)
 
     def start(self):
@@ -72,12 +96,17 @@ class BOMDialog(wx.Dialog):
             try:
                 rows=self.load_inventory()
                 warnings=saved_schematic_check(self.board_path,self.components)
-                wx.CallAfter(self.loaded,rows,warnings,None)
+                try:
+                    root=Path(self.board_path).with_suffix('.kicad_sch').resolve()
+                    paths=tuple(bom_writeback.read_sheets(root)[0]) if self.board_path else ()
+                except (OSError,ValueError):
+                    paths=()
+                wx.CallAfter(self.loaded,rows,warnings,None,paths)
             except Exception as exc:
                 wx.CallAfter(self.loaded,None,[],str(exc))
         threading.Thread(target=run,daemon=True).start()
 
-    def loaded(self,rows,warnings,error):
+    def loaded(self,rows,warnings,error,paths=()):
         if self.closed:
             return
         if error:
@@ -86,11 +115,68 @@ class BOMDialog(wx.Dialog):
             return
         self.inventory=rows
         self.sch_warnings=warnings
+        if paths:
+            self.lock_paths=paths
+        self.rows=match_bom(self.components,self.inventory,self.copies.GetValue())
+        self.restore_draft()
         self.recalculate()
 
     @staticmethod
     def key(row):
-        return tuple(c.path or c.ref for c in row.components)
+        return tuple(sorted(c.path or c.ref for c in row.components))
+
+    def refresh_lock_notice(self):
+        try:
+            bom_writeback.locked(self.lock_paths)
+            message='Close schematic before applying. Draft remains in this PCB Editor session.'
+            color='#555555'
+        except (ValueError,OSError):
+            message='Schematic editor is open or locked. Stage freely; close BOM and schematic, then reopen BOM to resume draft.'
+            color='#9b2525'
+        self.lock_notice.SetLabel(message)
+        self.lock_notice.SetForegroundColour(wx.Colour(color))
+
+    def on_activate(self,event):
+        if not self.closed:
+            self.refresh_lock_notice()
+        event.Skip()
+
+    def save_draft(self):
+        if self.draft_key is None or self.inventory is None or self.applied:
+            return
+        entries={}
+        for row in self.rows:
+            key=self.key(row)
+            if key in self.staged:
+                entries[key]=(component_signature(row),self.staged[key])
+            elif key in self.staged_exclusions:
+                entries[key]=(component_signature(row),None)
+        if entries:
+            _DRAFTS[self.draft_key]=(self.copies.GetValue(),entries)
+        else:
+            _DRAFTS.pop(self.draft_key,None)
+
+    def restore_draft(self):
+        draft=_DRAFTS.get(self.draft_key)
+        if draft is None:
+            return
+        copies,entries=draft
+        self.copies.SetValue(copies)
+        rows={self.key(row):row for row in self.rows}
+        candidates={candidate_signature(p):p for p in catalog(self.inventory)}
+        skipped=[]
+        for key,(signature,old) in entries.items():
+            row=rows.get(key)
+            if row is None or component_signature(row)!=signature or (old is not None and candidate_signature(old) not in candidates):
+                skipped.extend(c[0] for c in signature)
+                continue
+            if old is None:
+                self.staged_exclusions.add(key)
+            else:
+                self.staged[key]=with_reason(candidates[candidate_signature(old)],old.reason)
+        self.draft_notice='Restored {} staged groups from this PCB Editor session.'.format(len(self.staged)+len(self.staged_exclusions))
+        if skipped:
+            self.draft_notice+=' Changed board or inventory rows require reselection: '+', '.join(skipped)
 
     def active_row(self):
         i=self.table.GetFirstSelected()
@@ -138,10 +224,12 @@ class BOMDialog(wx.Dialog):
             self.table.Select(i)
             self.show_row(self.rows[i])
         self.update_buttons()
+        self.save_draft()
+        self.refresh_lock_notice()
         self.Layout()
 
     def warning_text(self):
-        return ('Saved schematic warnings (saved file only; unsaved edits may differ):\n'
+        return ((self.draft_notice+'\n\n' if self.draft_notice else '')+'Saved schematic warnings (saved file only; unsaved edits may differ):\n'
             + ('\n'.join(self.sch_warnings) if self.sch_warnings else 'None found.')
             + '\n\nStock estimates use marked/location-assigned purchase quantities, not audited remaining counts; '
               'unlocated purchases may be on hand or still awaiting receiving. Quantities are not reserved across BOM groups. No candidates are assigned automatically. '
@@ -176,6 +264,7 @@ class BOMDialog(wx.Dialog):
         self.exclude_btn.Enable(bool(writable and row and not assigned and not excluded))
         self.clear_btn.Enable(bool(writable and row and (assigned or excluded)))
         self.apply_btn.Enable(bool(writable and (self.staged or self.staged_exclusions)))
+        self.discard_btn.Enable(bool(writable and (self.staged or self.staged_exclusions)))
 
     def select_from(self,row,parts):
         if not parts:
@@ -193,6 +282,13 @@ class BOMDialog(wx.Dialog):
         finally:
             picker.Destroy()
         self.recalculate()
+
+    def activate_row(self,event=None):
+        row=self.active_row()
+        if row and row.candidates:
+            self.choose()
+        elif row:
+            self.search()
 
     def choose(self,event=None):
         row=self.active_row()
@@ -237,6 +333,15 @@ class BOMDialog(wx.Dialog):
             self.staged_exclusions.discard(self.key(row))
             self.recalculate()
 
+    def discard(self,event=None):
+        if self.applying or self.applied or not (self.staged or self.staged_exclusions):
+            return
+        if wx.MessageBox('Discard all staged assignments and exclusions? No schematic will change.', 'Discard BOM draft',wx.YES_NO|wx.NO_DEFAULT|wx.ICON_QUESTION,self)==wx.YES:
+            self.staged.clear()
+            self.staged_exclusions.clear()
+            self.draft_notice='Draft discarded.'
+            self.recalculate()
+
     def preview(self,event=None):
         if self.applying or self.applied or not (self.staged or self.staged_exclusions):
             return
@@ -246,7 +351,9 @@ class BOMDialog(wx.Dialog):
         try:
             plan=bom_writeback.prepare(self.board_path,assignments,exclusions)
         except Exception as exc:
-            wx.MessageBox(str(exc),'Cannot safely update schematic',wx.OK|wx.ICON_WARNING,self)
+            self.save_draft()
+            self.refresh_lock_notice()
+            wx.MessageBox(str(exc)+'\n\nStaging is retained. Close BOM and schematic, then reopen BOM in this same PCB Editor session.', 'Cannot safely update schematic',wx.OK|wx.ICON_WARNING,self)
             return
         if not plan.changes:
             wx.MessageBox('The selected schematic metadata is already up to date.','BOM',wx.OK|wx.ICON_INFORMATION,self)
@@ -292,6 +399,7 @@ class BOMDialog(wx.Dialog):
             wx.MessageBox(error,'BOM writeback',wx.OK|wx.ICON_WARNING,self)
             return
         self.applied=True
+        _DRAFTS.pop(self.draft_key,None)
         self.status.SetLabel('Updated {} schematic fields. Reopen schematic and use F8 to update the PCB.'.format(count))
         self.details.SetValue('Backup: '+str(backup)+'\nNo DNP, on-board, footprint, value, net, PCB or inventory changes.\n'
                               'Close this dialog, reopen the schematic and use Update PCB from Schematic (F8).')
@@ -302,6 +410,7 @@ class BOMDialog(wx.Dialog):
             if isinstance(event,wx.CloseEvent) and event.CanVeto():
                 event.Veto()
             return
+        self.save_draft()
         self.closed=True
         if self.IsModal():
             self.EndModal(wx.ID_CLOSE)

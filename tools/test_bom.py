@@ -111,6 +111,45 @@ class BOMTest(unittest.TestCase):
         self.assertIn('R1: schematic symbol has no assigned footprint',warnings)
         self.assertTrue(warnings[1].startswith('R3:'))
 
+    def test_session_draft_and_lock_notice(self):
+        from unittest.mock import patch
+        app=wx.GetApp() or wx.App(False)
+        with tempfile.TemporaryDirectory() as td:
+            board=pathlib.Path(td)/'draft.kicad_pcb'; board.touch()
+            board.with_suffix('.kicad_sch').write_text('(kicad_sch (uuid root))',encoding='utf-8')
+            lock=board.with_suffix('.kicad_sch.lck'); lock.touch()
+            cs=(core.Component('R1','4.7k',R,{},'/r1'),core.Component('U1','UNKNOWN','Package:IC',{},'/u1'))
+            data=[row(1,'C1','RES','0402',R,'4.7k\u03a9 Chip Resistor',12,'BU1')]
+            scope=('local','testdb'); snap=(str(board),cs,0)
+            with patch.object(wx,'CallAfter',lambda *args:None):
+                d=dialogmod.BOMDialog(None,snap,lambda:data,scope)
+                try:
+                    d.loaded(data,[],None)
+                    self.assertIn('open or locked',d.lock_notice.GetLabel())
+                    d.table.Select(0); m=d.rows[0]; d.staged[d.key(m)]=m.candidates[0]; d.recalculate()
+                    d.table.Select(1)
+                    with patch.object(d,'search') as search:
+                        d.activate_row(); search.assert_called_once()
+                    d.exclude(); self.assertEqual(len(d.staged_exclusions),1)
+                    with patch.object(wx,'MessageBox') as warn:
+                        d.preview(); self.assertIn('Close the Schematic Editor',warn.call_args.args[0]); self.assertIn('Staging is retained',warn.call_args.args[0])
+                    self.assertEqual(len(d.staged),1)
+                finally:
+                    d.closed=True;d.Destroy()
+                lock.unlink()
+                d2=dialogmod.BOMDialog(None,snap,lambda:data,scope)
+                try:
+                    d2.loaded(data,[],None)
+                    self.assertEqual(len(d2.staged),1)
+                    self.assertEqual(len(d2.staged_exclusions),1)
+                    self.assertIn('Restored 2',d2.draft_notice)
+                    self.assertNotIn('open or locked',d2.lock_notice.GetLabel())
+                    with patch.object(wx,'MessageBox',return_value=wx.YES):d2.discard()
+                    self.assertFalse(d2.staged);self.assertFalse(d2.staged_exclusions)
+                    self.assertNotIn(d2.draft_key,dialogmod._DRAFTS)
+                finally:
+                    d2.closed=True;d2.Destroy()
+
     def test_real_kicad_and_wx(self):
         # Import pcbnew only in this test, after the standalone tests run.
         import pcbnew as p
