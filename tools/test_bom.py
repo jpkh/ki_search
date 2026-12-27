@@ -167,6 +167,13 @@ class BOMTest(unittest.TestCase):
                     self.assertEqual(len(d2.staged),1)
                     self.assertEqual(len(d2.staged_exclusions),1)
                     self.assertIn('Restored 2',d2.draft_notice)
+                    evt=wx.ListEvent(wx.EVT_LIST_COL_CLICK.typeId,d2.table.GetId());evt.SetColumn(0)
+                    d2.on_sort(evt);d2.on_sort(evt)
+                    self.assertEqual(d2.rows[0].components[0].ref,'U1')
+                    self.assertEqual(d2.table.GetItemText(0,0),'U1')
+                    self.assertIn(d2.key(d2.rows[0]),d2.staged_exclusions)
+                    self.assertIn(d2.key(d2.rows[1]),d2.staged)
+
                     self.assertNotIn('open or locked',d2.lock_notice.GetLabel())
                     with patch.object(wx,'MessageBox',return_value=wx.YES):d2.discard()
                     self.assertFalse(d2.staged);self.assertFalse(d2.staged_exclusions)
@@ -218,11 +225,11 @@ class BOMTest(unittest.TestCase):
             d.table.Select(0)
             from unittest.mock import patch
             class FakePicker:
-                def __init__(self,*args): pass
+                def __init__(self,parent,refs,parts,query=None): self.value=parts[0]
                 def ShowModal(self): return wx.ID_OK
-                def GetSelection(self): return 0
+                def GetValue(self): return self.value
                 def Destroy(self): pass
-            with patch.object(wx,'SingleChoiceDialog',FakePicker):
+            with patch.object(dialogmod,'PartPicker',FakePicker):
                 d.choose()
             self.assertEqual(len(d.staged),1)
             self.assertEqual(d.table.GetItemText(0,4),'Staged')

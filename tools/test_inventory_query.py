@@ -1,0 +1,60 @@
+"""Exact-value filtering and native sortable identity regression."""
+import importlib,importlib.util,pathlib,unittest
+from unittest.mock import patch
+import wx
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+spec=importlib.util.spec_from_file_location('query_launcher',ROOT/'tools/ki-search.py')
+launcher=importlib.util.module_from_spec(spec);spec.loader.exec_module(launcher)
+launcher.load_ui(ROOT/'tools/nonexistent-query-settings.json')
+core=importlib.import_module(launcher.PACKAGE+'.bom_core')
+query=importlib.import_module(launcher.PACKAGE+'.inventory_query')
+picker=importlib.import_module(launcher.PACKAGE+'.bom_part_picker')
+
+
+def row(i,pn,mpn,pkg,desc,qty,location=''):
+    return (i,pn,mpn,'Maker',pkg,'',desc,qty,0,0,location,1 if location else None,1,'order.csv','LCSC','','','')
+
+
+class QueryTest(unittest.TestCase):
+    def fixtures(self):
+        return [row(1,'C_ZERO','ZERO','0402','0\u03a9 Chip Resistor',100,'BU1'),
+                row(2,'C_10','FRC0402F10R0TS','0402','10\u03a9 Chip Resistor',200),
+                row(3,'C_CAP','CAP0R','0402','100nF MLCC',30),
+                row(4,'C_Z6','ZERO6','0603','0\u03a9 Thick Film Resistors',1000),
+                row(5,'C_IND','IND','1008','1.5\u00b5H Fixed Inductors',100),
+                row(6,'C_Z2','Z2','0402','0 ohms Jumper',20,'PNP2')]
+
+    def test_exact_value_package_tokens(self):
+        rows=self.fixtures()
+        for q in ('0R 0402','0402 0R','0 \u03a9 0402','0 ohms 0402'):
+            self.assertEqual({r[1] for r in query.filter_rows(rows,q)},{'C_ZERO','C_Z2'},q)
+        self.assertEqual({r[1] for r in query.filter_rows(rows,'0R')},{'C_ZERO','C_Z2','C_Z6'})
+        self.assertEqual([r[1] for r in query.filter_rows(rows,'100nF 0402')],['C_CAP'])
+        self.assertEqual([r[1] for r in query.filter_rows(rows,'1.5uH 1008')],['C_IND'])
+        self.assertEqual([r[1] for r in query.filter_rows(rows,'1500nH 1008')],['C_IND'])
+        self.assertEqual([r[1] for r in query.filter_rows(rows,'0R 0402 PNP2')],['C_Z2'])
+        self.assertTrue(query.structured('0R'))
+        self.assertFalse(query.structured('C_ZERO'))
+
+    def test_native_candidate_sort_and_selection(self):
+        app=wx.GetApp() or wx.App(False)
+        d=picker.PartPicker(None,'R1',core.catalog(self.fixtures()),'0R 0402')
+        try:
+            self.assertEqual(len(d.shown),2)
+            def sort(col):
+                e=wx.ListEvent(wx.EVT_LIST_COL_CLICK.typeId,d.table.GetId());e.SetColumn(col);d.on_sort(e)
+            sort(6)
+            self.assertEqual([p.pn for p in d.shown],['C_Z2','C_ZERO'])
+            self.assertEqual([d.table.GetItemText(i,6) for i in range(2)],['20','100'])
+            sort(6)
+            self.assertEqual([p.pn for p in d.shown],['C_ZERO','C_Z2'])
+            d.table.Select(1)
+            with patch.object(d,'EndModal') as close:
+                d.accept();close.assert_called_once_with(wx.ID_OK)
+            self.assertEqual(d.GetValue().pn,'C_Z2')
+            d.search.SetValue('0R 0603');d.refresh()
+            self.assertEqual([p.pn for p in d.shown],['C_Z6'])
+            self.assertEqual(d.table.GetItemText(0,1),'C_Z6')
+        finally:d.Destroy()
+
+if __name__=='__main__':unittest.main()

@@ -28,6 +28,8 @@ from .log_util import log_message
 from .inventory_backend import RemoteInventory, search as inventory_search
 from .part_metadata import identity, set_footprint, key as part_key
 from .footprint_picker import FootprintPicker
+from .inventory_query import structured, filter_rows, SYMBOLS
+from .report_sort import ReportSort
 from .footprint_aliases import display_footprint_id, read_aliases, set_alias
 
 
@@ -76,7 +78,7 @@ class SearchDialog(wx.Dialog):
     DB_COLUMN_ORDER = [c[0] for c in COLUMNS]
 
     # Quick-insert buttons shown after the search box
-    INSERT_SYMBOLS = ['Ω', 'μ', '±', '°']
+    INSERT_SYMBOLS = SYMBOLS
 
     def __init__(self, parent, board_provider=None):
         self.board_provider = board_provider
@@ -96,7 +98,7 @@ class SearchDialog(wx.Dialog):
         hbox1 = wx.BoxSizer(wx.HORIZONTAL)
         self.search_ctrl = wx.TextCtrl(panel, size=(400, -1), style=wx.TE_PROCESS_ENTER)
         self.search_ctrl.SetToolTip(
-            "Wildcards: * = any characters, ? = one character")
+            "Exact values and packages: 0R 0402, 100nF 0603. Wildcards: * and ?")
         self.search_btn = wx.Button(panel, label="Search")
         self.import_btn = wx.Button(panel, label="Import CSV…")
         self.scanqr_btn = wx.Button(panel, label="Scan QR…")
@@ -129,6 +131,7 @@ class SearchDialog(wx.Dialog):
 
         # Row 2: results
         self.result_list = wx.ListCtrl(panel, style=wx.LC_REPORT)
+        self.result_sort=ReportSort()
         self._rebuild_columns()
         vbox.Add(self.result_list, proportion=1, flag=wx.EXPAND | wx.ALL, border=10)
 
@@ -152,6 +155,7 @@ class SearchDialog(wx.Dialog):
         self.scanqr_btn.Bind(wx.EVT_BUTTON, self.on_scan_qr)
         self.settings_btn.Bind(wx.EVT_BUTTON, self.on_settings)
         self.bom_btn.Bind(wx.EVT_BUTTON, self.on_bom)
+        self.result_list.Bind(wx.EVT_LIST_COL_CLICK,self.on_result_sort)
         self.result_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.on_item_click)
         self.result_list.Bind(wx.EVT_LEFT_DCLICK,self.on_cell_double_click)
         self.result_list.Bind(wx.EVT_MOTION, self.on_result_motion)
@@ -204,6 +208,7 @@ class SearchDialog(wx.Dialog):
     # ----- UI helpers ------------------------------------------------------
 
     def _rebuild_columns(self):
+        self.result_sort=ReportSort()
         self.result_list.ClearAll()
         active = self.options['active_columns']
         self.columns = [c for c in COLUMNS if c[0] in active]
@@ -347,8 +352,8 @@ class SearchDialog(wx.Dialog):
                     return
                 rows, aliases = results
                 self._footprint_aliases = aliases
-                self._render_results(rows)
-            self._remote_call(lambda client: (client.search(search_term),client.footprint_aliases()),done)
+                self._render_results(filter_rows(rows,search_term,aliases) if structured(search_term) else rows)
+            self._remote_call(lambda client: (client.search("*" if structured(search_term) else search_term),client.footprint_aliases()),done)
             return
         db_path = self.get_database_path()
         if not self._ensure_database(db_path):
@@ -399,6 +404,14 @@ class SearchDialog(wx.Dialog):
                 'footprint_evidence': values.get('footprint_evidence') or '',
                 'footprint_candidate': values.get('footprint_candidate') or '',
             })
+        self.sort_results()
+
+    def sort_results(self):
+        self._row_meta=self.result_sort.apply(self.result_list,self._row_meta,tuple(i for i,c in enumerate(self.columns) if c[3]))
+
+    def on_result_sort(self,event):
+        self.result_sort.click(event.GetColumn())
+        self.sort_results()
 
     def _result_tooltip(self, meta):
         lines = []
@@ -681,6 +694,8 @@ class SearchDialog(wx.Dialog):
             return []
 
         try:
+            if structured(search_term):
+                return filter_rows(inventory_search(db_path,"*"),search_term,read_aliases(db_path))
             return inventory_search(db_path, search_term)
         except Exception as e:
             wx.MessageBox("Database error: {}".format(e), "Error", wx.OK | wx.ICON_ERROR)

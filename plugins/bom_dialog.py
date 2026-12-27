@@ -3,8 +3,10 @@ import threading
 import os
 from pathlib import Path
 import wx
-from .bom_core import match_bom, catalog, with_reason, package_size, availability_warning
+from .bom_core import match_bom, catalog, with_reason, package_size, availability_warning, passive_kind
 from .bom_board import saved_schematic_check
+from .bom_part_picker import PartPicker
+from .report_sort import ReportSort
 from . import bom_writeback
 
 # Per PCB Editor process only, scoped to saved board and inventory source.
@@ -27,6 +29,8 @@ class BOMDialog(wx.Dialog):
         self.board_path,self.components,self.skipped=board_snapshot
         self.load_inventory=load_inventory
         self.rows=[]
+        self.table_sort=ReportSort()
+        self._sorting=False
         self.inventory=None
         self.closed=False
         self.applying=False
@@ -82,6 +86,7 @@ class BOMDialog(wx.Dialog):
         self.discard_btn.Bind(wx.EVT_BUTTON,self.discard)
         self.apply_btn.Bind(wx.EVT_BUTTON,self.preview)
         self.copies.Bind(wx.EVT_SPINCTRL,self.recalculate)
+        self.table.Bind(wx.EVT_LIST_COL_CLICK,self.on_sort)
         self.table.Bind(wx.EVT_LIST_ITEM_SELECTED,self.on_select)
         self.table.Bind(wx.EVT_LIST_ITEM_ACTIVATED,self.activate_row)
         self.Bind(wx.EVT_ACTIVATE,self.on_activate)
@@ -185,7 +190,8 @@ class BOMDialog(wx.Dialog):
     def recalculate(self,event=None):
         if self.inventory is None or self.applying or self.applied:
             return
-        i=self.table.GetFirstSelected()
+        old=self.active_row()
+        selected_key=self.key(old) if old else None
         copies=self.copies.GetValue()
         self.rows=match_bom(self.components,self.inventory,copies)
         self.table.DeleteAllItems()
@@ -217,9 +223,11 @@ class BOMDialog(wx.Dialog):
             color = '#875800' if staged or excluded else ('#9b2525' if row.status in ('Missing','Conflict','ID not found') else (
                 '#946500' if row.status in ('Suggested','Multiple exact IDs') or row.warnings else '#126a36'))
             self.table.SetItemTextColour(index,wx.Colour(color))
+        self.sort_rows()
         self.status.SetLabel('{} fitted / {} groups; {} excluded; {} required; {} assignments; {} exclusion groups staged'.format(
             len(self.components),len(self.rows),self.skipped,len(self.components)*copies,len(self.staged),len(self.staged_exclusions)))
         self.details.SetValue(self.warning_text())
+        i=next((i for i,row in enumerate(self.rows) if self.key(row)==selected_key),-1)
         if 0<=i<len(self.rows):
             self.table.Select(i)
             self.show_row(self.rows[i])
@@ -249,8 +257,20 @@ class BOMDialog(wx.Dialog):
             lines.append('No candidate. Use Find other part or verify the schematic fields.')
         self.details.SetValue('\n'.join(lines)+'\n\n'+self.warning_text())
 
+    def sort_rows(self):
+        self._sorting=True
+        try:self.rows=self.table_sort.apply(self.table,self.rows,(3,6,7))
+        finally:self._sorting=False
+
+    def on_sort(self,event):
+        if self.applying:return
+        self.table_sort.click(event.GetColumn());self.sort_rows()
+        row=self.active_row()
+        if row and not self.applied:self.show_row(row)
+        self.update_buttons()
+
     def on_select(self,event):
-        if not self.applied:
+        if not self.applied and not self._sorting and 0<=event.GetIndex()<len(self.rows):
             self.show_row(self.rows[event.GetIndex()])
             self.update_buttons()
 
@@ -266,19 +286,15 @@ class BOMDialog(wx.Dialog):
         self.apply_btn.Enable(bool(writable and (self.staged or self.staged_exclusions)))
         self.discard_btn.Enable(bool(writable and (self.staged or self.staged_exclusions)))
 
-    def select_from(self,row,parts):
-        if not parts:
+    def select_from(self,row,parts,query=None):
+        if not parts and query is None:
             wx.MessageBox('No matching inventory parts.','BOM',wx.OK|wx.ICON_INFORMATION,self)
             return
-        labels=['{} {} | {} | {} | {} | {}'.format(
-            p.supplier,p.pn,p.mpn,p.package,p.reason,p.description)[:220] for p in parts]
-        picker=wx.SingleChoiceDialog(self,'Review the exact component before selecting it. No footprint will be changed.',
-                                   'Choose BOM part for '+', '.join(c.ref for c in row.components),labels)
+        picker=PartPicker(self,', '.join(c.ref for c in row.components),parts,query)
         try:
-            if picker.ShowModal()!=wx.ID_OK:
+            if picker.ShowModal()!=wx.ID_OK or picker.GetValue() is None:
                 return
-            candidate=parts[picker.GetSelection()]
-            self.staged[self.key(row)]=candidate
+            self.staged[self.key(row)]=picker.GetValue()
         finally:
             picker.Destroy()
         self.recalculate()
@@ -299,24 +315,12 @@ class BOMDialog(wx.Dialog):
         row=self.active_row()
         if row is None or self.key(row) in self.staged_exclusions or self.applying or self.applied:
             return
-        text=wx.TextEntryDialog(self,'Search inventory by supplier PN, MPN or description.','Find other part')
-        try:
-            if text.ShowModal()!=wx.ID_OK:
-                return
-            q=text.GetValue().strip().casefold()
-        finally:
-            text.Destroy()
-        if len(q)<2:
-            wx.MessageBox('Enter at least two characters.','BOM',wx.OK|wx.ICON_INFORMATION,self)
-            return
-        matches=[p for p in catalog(self.inventory) if any(q in str(x).casefold() for x in
-                  (p.pn,p.mpn,p.description,p.package))]
-        matches.sort(key=lambda p:(q not in (p.pn.casefold(),p.mpn.casefold()),
-                                    p.located<=0,p.pn))
-        if len(matches)>100:
-            wx.MessageBox('More than 100 matches. Narrow the search.','BOM',wx.OK|wx.ICON_INFORMATION,self)
-            return
-        self.select_from(row,[with_reason(p,'Manual choice; verify compatibility') for p in matches])
+        c=row.components[0]
+        size=package_size(c.footprint)
+        value=c.value.replace('/',' ') if passive_kind(c) else c.value
+        query=' '.join(x for x in (value,size) if x).strip()
+        parts=[with_reason(p,'Manual choice; verify compatibility') for p in catalog(self.inventory)]
+        self.select_from(row,parts,query)
 
     def exclude(self,event=None):
         row=self.active_row()

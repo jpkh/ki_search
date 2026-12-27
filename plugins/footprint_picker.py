@@ -6,6 +6,7 @@ from .footprint_library import (known_footprints,installed_footprint_ids,
                                  filter_choices,suggested_footprints)
 from .part_metadata import validate_footprint
 from .footprint_aliases import read_aliases, set_alias
+from .report_sort import ReportSort
 
 
 class FootprintPicker(wx.Dialog):
@@ -15,6 +16,7 @@ class FootprintPicker(wx.Dialog):
         try: self.aliases=read_aliases(db_path)
         except Exception: self.aliases={}
         self.visible_ids=[]
+        self.sorter=ReportSort()
         self._rebuilding=False
         self.current=meta.get('footprint') or ''
         self.candidate=meta.get('footprint_candidate') or ''
@@ -78,6 +80,7 @@ class FootprintPicker(wx.Dialog):
         self.filter.Bind(wx.EVT_TEXT,self._refresh)
         self.filter.Bind(wx.EVT_TEXT_ENTER,self._refresh)
         self.scope.Bind(wx.EVT_CHOICE,self._refresh)
+        self.listbox.Bind(wx.EVT_LIST_COL_CLICK,self._sort)
         self.listbox.Bind(wx.EVT_LIST_ITEM_SELECTED,self._select)
         self.listbox.Bind(wx.EVT_LIST_ITEM_ACTIVATED,self._select_double)
         self.listbox.Bind(wx.EVT_LEFT_DOWN,self._left_down)
@@ -124,6 +127,8 @@ class FootprintPicker(wx.Dialog):
             for index,fp in enumerate(ids):
                 self.listbox.InsertItem(index,fp)
                 self.listbox.SetItem(index,1,self.aliases.get(fp,''))
+            ids=self.sorter.apply(self.listbox,ids)
+            self.visible_ids=ids
             if self.chosen.GetValue() in ids:
                 index=ids.index(self.chosen.GetValue())
                 self.listbox.SetItemState(index,wx.LIST_STATE_SELECTED,wx.LIST_STATE_SELECTED)
@@ -136,6 +141,12 @@ class FootprintPicker(wx.Dialog):
         elif total>len(ids): message+=' | Narrow the filter'
         elif scope==0 and not ids: message+=' | Try All libraries'
         self.count.SetLabel(message)
+
+    def _sort(self,event):
+        self.sorter.click(event.GetColumn())
+        self._rebuilding=True
+        try:self.visible_ids=self.sorter.apply(self.listbox,self.visible_ids)
+        finally:self._rebuilding=False
 
     def _select(self,event):
         if self._rebuilding:

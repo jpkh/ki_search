@@ -255,6 +255,15 @@ candidates, estimated located quantities and unlocated purchase records.
 The saved schematic is also checked with a temporary KiCad XML netlist export
 if the CLI and matching schematic are available. Missing or differing footprint
 assignments are warnings only. Unsaved schematic changes are not visible.
+Main Search and BOM candidate search recognize exact passive values, e.g.
+`0R 0402`, `100nF 0603`, `1.5uH 1008`; value and size can appear in either
+order. Multiple terms must all match; explicit wildcards remain available.
+The candidate picker displays separate sortable supplier, manufacturer, MPN,
+package, footprint, located/unlocated and description/evidence columns, plus
+quick-insert symbols. Click a report column header to sort, click again to
+reverse. Sorting retains row identity in search, BOM, footprint and location
+pickers. Single-term wildcard supplier/MPN browsing remains unchanged.
+
 Searching and suggestions are read-only. Double-click a BOM row to choose an
 inventory candidate, or, if there are no candidates, open the same manual
 search as **Find other part**. Selections and exclusions are staged in memory

@@ -18,6 +18,7 @@ import sqlite3
 import pathlib
 from contextlib import closing
 import wx
+from .report_sort import ReportSort
 import threading
 
 from .config import settingsFileName, COLUMNS, default_db_filename, default_db_relpath
@@ -399,7 +400,11 @@ class SettingsDialog(wx.Dialog):
         box = wx.StaticBox(self, label="Storage locations")
         sizer = wx.StaticBoxSizer(box, wx.VERTICAL)
 
-        self.loc_list = wx.ListBox(box, size=(220, 250))
+        self.loc_list = wx.ListCtrl(box,size=(310,250),style=wx.LC_REPORT|wx.LC_SINGLE_SEL)
+        self.loc_sort=ReportSort()
+        self._sorting_locations=False
+        for i,(n,w) in enumerate((('UID',55),('Code',70),('Name',135),('State',75))):
+            self.loc_list.InsertColumn(i,n,width=w)
         sizer.Add(self.loc_list, proportion=1, flag=wx.EXPAND | wx.ALL, border=10)
 
         fields = wx.GridSizer(3, 2, 5, 5)
@@ -429,7 +434,7 @@ class SettingsDialog(wx.Dialog):
 
         note = wx.StaticText(
             box,
-            label="Disabled locations stay listed after the\n"
+            label="By default, disabled locations follow the\n"
                   "active ones and cannot be newly assigned;\n"
                   "existing rows keep them. UPD saves CODE\n"
                   "and NAME of the selected row. Add uses\n"
@@ -443,7 +448,8 @@ class SettingsDialog(wx.Dialog):
             wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
         sizer.Add(note, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
 
-        self.loc_list.Bind(wx.EVT_LISTBOX, self.on_loc_select)
+        self.loc_list.Bind(wx.EVT_LIST_COL_CLICK,self.on_loc_sort)
+        self.loc_list.Bind(wx.EVT_LIST_ITEM_SELECTED,self.on_loc_select)
         self.loc_upd_btn.Bind(wx.EVT_BUTTON, self.on_loc_update)
         self.loc_add_btn.Bind(wx.EVT_BUTTON, self.on_loc_add)
         self.loc_dien_btn.Bind(wx.EVT_BUTTON, self.on_loc_toggle)
@@ -459,10 +465,13 @@ class SettingsDialog(wx.Dialog):
         self._show_loc_rows(rows, select_id, select_code)
 
     def _show_loc_rows(self, rows, select_id=None, select_code=None):
-        self._loc_rows = rows
-        self.loc_list.Set(
-            ["{}  {}  {}{}".format(loc_id, code, name, " (disabled)" if disabled else "")
-             for loc_id, code, name, disabled in self._loc_rows])
+        self._loc_rows=list(rows)
+        self.loc_list.DeleteAllItems()
+        for i,(loc_id,code,name,disabled) in enumerate(self._loc_rows):
+            self.loc_list.InsertItem(i,str(loc_id))
+            for col,value in enumerate((code,name,'Disabled' if disabled else 'Active'),1):
+                self.loc_list.SetItem(i,col,str(value))
+        self._loc_rows=self.loc_sort.apply(self.loc_list,self._loc_rows,(0,))
         index = None
         if select_id is not None:
             for i, (loc_id, _c, _n, _d) in enumerate(self._loc_rows):
@@ -477,10 +486,9 @@ class SettingsDialog(wx.Dialog):
         if index is None and self._loc_rows:
             index = 0
         if index is None:
-            self.loc_list.SetSelection(wx.NOT_FOUND)
             self._clear_loc_fields()
         else:
-            self.loc_list.SetSelection(index)
+            self.loc_list.Select(index)
             self._fill_loc_fields(index)
 
     def _clear_loc_fields(self):
@@ -498,8 +506,18 @@ class SettingsDialog(wx.Dialog):
         self.loc_dien_btn.SetLabel("EN" if disabled else "DI")
         self._loc_index = index
 
+    def on_loc_sort(self,event):
+        self.loc_sort.click(event.GetColumn())
+        self._sorting_locations=True
+        try:
+            self._loc_rows=self.loc_sort.apply(self.loc_list,self._loc_rows,(0,))
+            index=self.loc_list.GetFirstSelected()
+            self._loc_index=index if index!=wx.NOT_FOUND else None
+        finally:self._sorting_locations=False
+
     def on_loc_select(self, event):
-        index = self.loc_list.GetSelection()
+        if self._sorting_locations:return
+        index = self.loc_list.GetFirstSelected()
         if index != wx.NOT_FOUND:
             self._fill_loc_fields(index)
         else:

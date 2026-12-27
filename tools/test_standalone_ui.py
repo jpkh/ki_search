@@ -87,6 +87,14 @@ class StandaloneTest(unittest.TestCase):
                 self.assertEqual(dialog.result_list.GetItemCount(), 2)
                 self.assertEqual(sorted(r['order_qty'] for r in dialog._row_meta),
                                  [1000,10000])
+                qty_col=next(i for i,c in enumerate(dialog.columns) if c[0]=='order_qty')
+                evt=wx.ListEvent(wx.EVT_LIST_COL_CLICK.typeId,dialog.result_list.GetId());evt.SetColumn(qty_col)
+                dialog.on_result_sort(evt)
+                self.assertEqual([r['order_qty'] for r in dialog._row_meta],[1000,10000])
+                self.assertEqual([dialog.result_list.GetItemText(i,qty_col) for i in range(2)],['1000','10000'])
+                dialog.on_result_sort(evt)
+                self.assertEqual([r['order_qty'] for r in dialog._row_meta],[10000,1000])
+
                 self.assertEqual({row['footprint'] for row in dialog._row_meta},{'Resistor_SMD:R_0402_1005Metric'})
                 # Invoke the real edit handler with a selected footprint; all
                 # visible lots update immediately without losing the search.

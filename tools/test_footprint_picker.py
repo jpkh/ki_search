@@ -78,6 +78,12 @@ class PickerTest(unittest.TestCase):
                 self.assertEqual(dlg.listbox.GetItemText(i,1),'R_0402')
                 i=dlg.visible_ids.index(cap)
                 self.assertEqual(dlg.listbox.GetItemText(i,1),'C_0603')
+                evt=wx.ListEvent(wx.EVT_LIST_COL_CLICK.typeId,dlg.listbox.GetId());evt.SetColumn(1)
+                dlg._sort(evt);dlg._sort(evt)
+                self.assertEqual([dlg.listbox.GetItemText(j,0) for j in range(len(dlg.visible_ids))],dlg.visible_ids)
+                self.assertEqual(dlg.chosen.GetValue(),meta['footprint'])
+                i=dlg.visible_ids.index(cap)
+
                 class FakeAlias:
                     def __init__(self,*args): pass
                     def ShowModal(self): return wx.ID_OK
