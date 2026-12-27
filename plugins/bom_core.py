@@ -7,6 +7,7 @@ import re
 from .part_metadata import canonical_supplier
 
 SIZES = ('0201','0402','0603','0805','1206','1210','2010','2512')
+L_SIZES = SIZES + ('1008','1010','1812','2220')
 
 
 def norm(v):
@@ -69,6 +70,8 @@ def group_components(components):
 
 def package_size(fp):
     m = re.search(r'(?:^|:|_)(?:R|C)_('+'|'.join(SIZES)+r')(?:_|$)', fp)
+    if not m:
+        m = re.match(r'^Inductor_SMD:L_('+'|'.join(L_SIZES)+r')(?:_|$)', fp)
     return m.group(1) if m else ''
 
 
@@ -77,6 +80,8 @@ def passive_kind(c):
         return 'R'
     if re.match(r'^Capacitor_SMD:C_', c.footprint):
         return 'C'
+    if re.match(r'^Inductor_SMD:L_', c.footprint):
+        return 'L'
     return ''
 
 
@@ -93,8 +98,9 @@ def passive_value(text, kind):
             if m:
                 a, unit = m.groups()
                 return Decimal(a)*{'':1,'r':1,'k':1000,'M':1000000,'m':Decimal('.001')}[unit if unit in ('M','m') else unit.lower()]
-        else:
-            m = re.fullmatch(r'(\d+(?:\.\d+)?)([pPnNuUmM]?)[fF]',t)
+        elif kind in ('C','L'):
+            suffix='[fF]' if kind=='C' else '[hH]'
+            m = re.fullmatch(r'(\d+(?:\.\d+)?)([pPnNuUmM]?)'+suffix,t)
             if m:
                 a, unit = m.groups()
                 return Decimal(a)*{'':1,'p':Decimal('1e-12'),'n':Decimal('1e-9'),'u':Decimal('1e-6'),'m':Decimal('1e-3')}[unit.lower()]
@@ -112,7 +118,8 @@ def voltage(text):
 def value_token(text, kind):
     if kind=='R':
         return re.findall(r'(?<![\w.])\d+(?:\.\d+)?(?:[RrKkMm]\d+|[RrKkMm](?:\s*\u03a9)?|\s*\u03a9)(?![\w.])',text)
-    return re.findall(r'(?<![\w.])\d+(?:\.\d+)?\s*[pPnNuU\u00b5\u03bcm]?[fF](?![\w.])',text)
+    suffix='[hH]' if kind=='L' else '[fF]'
+    return re.findall(r'(?<![\w.])\d+(?:\.\d+)?\s*[pPnNuU\u00b5\u03bcm]?'+suffix+r'(?![\w.])',text)
 
 
 def nominal(c):
@@ -241,6 +248,8 @@ def match_group(group, parts, copies=1):
                     continue
                 if kind=='C' and not re.search(r'\b(?:MLCC|ceramic capacitors?)\b',desc,re.I):
                     continue
+                if kind=='L' and (not re.search(r'\binductors?\b',desc,re.I) or re.search(r'\b(?:ferrite beads?|common mode|coupled inductors?)\b',desc,re.I)):
+                    continue
                 values={passive_value(x.replace(' ',''),kind) for x in value_token(desc,kind)} - {None}
                 if values!={target}:
                     continue
@@ -250,12 +259,20 @@ def match_group(group, parts, copies=1):
                 reason='Value + package'
                 if kind=='C':
                     reason += ' + voltage' if volts is not None else ' (voltage unspecified)'
+                if kind=='L':
+                    reason='Inductance + package; verify current/DCR/type'
+                    if not p.footprint:
+                        reason += '; footprint unverified'
                 if p.footprint and p.footprint!=c.footprint:
                     reason += '; footprint differs'
                 hits.append(with_reason(p,reason))
             if hits and status=='Missing':
                 status='Suggested'
         # An unmatched explicit identifier remains a warning even with suggestions.
+    if hits and kind=='L':
+        warnings.append('Verify inductor current/DCR/type')
+        if any(not p.footprint for p in hits):
+            warnings.append('Inventory footprint unverified')
     hits.sort(key=lambda p:(p.footprint!=c.footprint, p.located<len(group)*copies,
                             -(p.located+p.unlocated), -p.located, p.supplier,p.pn))
     if hits and not any(p.located>=len(group)*copies for p in hits):

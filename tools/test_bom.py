@@ -64,6 +64,22 @@ class BOMTest(unittest.TestCase):
         self.assertIn('Purchased quantity sufficient; storage location unassigned',result.warnings)
         self.assertEqual(core.availability_warning(result.candidates,11),'Estimated total purchase quantity below required')
 
+    def test_inductor_suggestions(self):
+        fp='Inductor_SMD:L_1008_2520Metric'
+        c=core.Component('L1','1.5uH',fp,{})
+        rows=[row(1,'C1','IND1','1008','','3.7A 1.5uH 44mΩ 1008 Fixed Inductors',100,''),
+              row(2,'C2','IND2','1008','','1500nH Fixed Inductors',2,'BU1'),
+              row(3,'C3','IND3','1008','','15uH Fixed Inductors',10,'BU1'),
+              row(4,'C4','IND4','0805','','1.5uH Fixed Inductors',10,'BU1'),
+              row(5,'C5','BEAD','1008','','1.5uH Ferrite Beads',10,'BU1')]
+        result=core.match_bom([c],rows)[0]
+        self.assertEqual(result.status,'Suggested')
+        self.assertEqual({p.pn for p in result.candidates},{'C1','C2'})
+        self.assertEqual(core.package_size(fp),'1008')
+        self.assertEqual(core.passive_value('1.5µH','L'),core.passive_value('1500nH','L'))
+        self.assertIn('Inventory footprint unverified',result.warnings)
+        self.assertIn('Verify inductor current/DCR/type',result.warnings)
+
     def test_conflict_and_missing_fp(self):
         c=core.Component('U1','MCU','',{'LCSC':'C1','MPN':'WRONG'})
         rows=[row(1,'C1','RIGHT','QFN','Package:QFN','IC',10,'BU1')]
