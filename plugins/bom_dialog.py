@@ -290,7 +290,8 @@ class BOMDialog(wx.Dialog):
         if not parts and query is None:
             wx.MessageBox('No matching inventory parts.','BOM',wx.OK|wx.ICON_INFORMATION,self)
             return
-        picker=PartPicker(self,', '.join(c.ref for c in row.components),parts,query)
+        all_parts=[with_reason(p,'Manual choice; verify compatibility') for p in catalog(self.inventory)]
+        picker=PartPicker(self,', '.join(c.ref for c in row.components),parts,query,all_parts=all_parts)
         try:
             if picker.ShowModal()!=wx.ID_OK or picker.GetValue() is None:
                 return
@@ -301,7 +302,7 @@ class BOMDialog(wx.Dialog):
 
     def activate_row(self,event=None):
         row=self.active_row()
-        if row and row.candidates:
+        if row and row.candidates and row.status!='Review only':
             self.choose()
         elif row:
             self.search()

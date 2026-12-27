@@ -14,7 +14,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-from .bom_core import field, norm, package_size, passive_kind, nominal, value_token, passive_value, voltage
+from .bom_core import field, norm, package_size, passive_kind, nominal, value_token, passive_value, voltage, regulator_conflict, generic_family
 
 ALIASES = {
     'MPN': ('MPN','Mfg Part Nr','Manufacture Part Number','Manufacturer Part Number','Mfr Part Number'),
@@ -234,6 +234,8 @@ def prepare(board_path, assignments, exclusions=()):
             continue
         # A known incompatible passive cannot be assigned just by changing its
         # purchasing fields. A different land-pattern ID alone remains a warning.
+        mismatch=regulator_conflict(c,candidate) if generic_family(c)=='U' else ''
+        if mismatch:raise ValueError(c.ref+': '+mismatch+'.')
         size=package_size(c.footprint)
         if size and candidate.package and size!=candidate.package:
             raise ValueError(c.ref+': selected inventory package differs from the PCB. No footprint edits are allowed.')

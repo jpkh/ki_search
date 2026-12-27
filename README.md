@@ -260,12 +260,18 @@ Main Search and BOM candidate search recognize exact passive values, e.g.
 order. Multiple terms must all match; explicit wildcards remain available.
 The candidate picker displays separate sortable supplier, manufacturer, MPN,
 package, footprint, located/unlocated and description/evidence columns, plus
-quick-insert symbols. Click a report column header to sort, click again to
+quick-insert symbols. Resize picker columns to keep preferred widths between
+openings. Typing in either picker immediately searches all inventory, not
+just the suggested candidates; the All inventory checkbox controls scope.
+Fixed-output LDO review requires regulator-type and output-voltage evidence;
+SOT-25/SOT-23-5 are coarse package-family aliases, not verified footprints.
+`LDO 0.9V` or `LDO 900mV` searches known output voltage, not input rating.
+Click a report column header to sort, click again to
 reverse. Sorting retains row identity in search, BOM, footprint and location
 pickers. Single-term wildcard supplier/MPN browsing remains unchanged.
 
 Searching and suggestions are read-only. Double-click a BOM row to choose an
-inventory candidate, or, if there are no candidates, open the same manual
+inventory candidate, or, if there are no candidates or only review candidates, open the same manual
 search as **Find other part**. Selections and exclusions are staged in memory
 for the same saved PCB and inventory source, and restored if the BOM dialog
 is closed/reopened within the same PCB Editor process. An early warning
@@ -281,7 +287,8 @@ until you confirm **Preview / apply to schematic...** and synchronize with F8.
 **Clear selection** cancels a staged exclusion. Only the native `in_bom` flag
 is changed, never DNP or on-board flags. The symbol stays fitted on the board.
 Neither action changes footprints, values, net connections, the PCB or inventory. Definite
-passive package/value/voltage conflicts, stale metadata, open schematic locks,
+passive package/value/voltage conflicts, known regulator output/type conflicts,
+stale metadata, open schematic locks,
 missing UUID links, reused sheets and multi-unit references block the write.
 The project-local backup directory is verified before replacement, and native
 KiCad netlist exports before/after the update must agree outside the requested

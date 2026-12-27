@@ -80,8 +80,33 @@ class BOMTest(unittest.TestCase):
         self.assertIn('Inventory footprint unverified',result.warnings)
         self.assertIn('Verify inductor current/DCR/type',result.warnings)
 
+    def test_fixed_ldo_candidates(self):
+        fp='Package_TO_SOT_SMD:SOT-23-5'
+        rows=[row(1,'C176944','AP2112K-1.8TRG1','SOT-25','','1.8V Positive Fixed Voltage Regulators - Linear',12),
+              row(2,'C460310','AP2112K-1.2TRG1','SOT-25','','600mA Fixed 1.2V Positive 6V Voltage Regulators - Linear',12),
+              row(3,'C23380830','AP2112K-3.3TRG1','SOT-23-5','','3.3V Positive Fixed LDO Regulators',12),
+              row(4,'C668215','TP4054','SOT-23-5L','','4.2V~6.5V Lithium Battery 1 500mA Battery Chargers ICs',12),
+              row(5,'C_OTHER','OTHER123','SOT-23-5','','6V input 0.9V fixed positive output LDO',12),
+              row(6,'C_UNKNOWN','UNKNOWN123','SOT-23-5','','6V input LDO',12),
+              row(7,'C_INPUT','UNKNOWN456','SOT-23-5','','0.9V input LDO',12)]
+        ti=list(row(8,'C2861883','TLV75709PDBVR','SOT-23-5','','Linear Voltage Regulator IC Positive Fixed 1 Output 1A SOT-23-5',12));ti[3]='TI';rows.append(tuple(ti))
+        cs=[core.Component('U12','AP2112K-1.8',fp,{}),core.Component('U10','AP2112K-1.2',fp,{}),core.Component('U11','LDO 0.9v',fp,{'Description':'600mA low dropout linear regulator, 2.5V-6V input voltage range, 0.9V fixed positive output'})]
+        results=core.match_bom(cs,rows)
+        self.assertEqual([x.status for x in results],['Review only']*3)
+        self.assertEqual([p.pn for p in results[0].candidates],['C176944'])
+        self.assertEqual([p.pn for p in results[1].candidates],['C460310'])
+        self.assertEqual({p.pn for p in results[2].candidates},{'C2861883','C_OTHER'})
+        parts={p.pn:p for p in core.catalog(rows)}
+        self.assertTrue(core.regulator_conflict(cs[0],parts['C23380830']))
+        assigned=core.Component('U12','AP2112K-1.8',fp,{'MPN':'AP2112K-3.3TRG1'})
+        self.assertTrue(core.regulator_conflict(assigned,parts['C23380830']))
+        self.assertIn('Selected regulator output voltage differs',core.match_bom([assigned],rows)[0].warnings)
+        self.assertTrue(core.regulator_conflict(cs[2],parts['C668215']))
+        self.assertFalse(core.regulator_conflict(cs[2],parts['C2861883']))
+        self.assertEqual(core.output_voltage('900mV output voltage'),core.Decimal('0.9'))
+
     def test_generic_review_candidates_not_exact(self):
-        cases=[(core.Component('U1','ABC123-1.2V','Package_TO_SOT_SMD:SOT-23-5',{}),row(1,'C1','ABC123K-1.2','SOT-23-5','','LDO Voltage Regulators',12,'BU1')),
+        cases=[(core.Component('U1','ABC123-1.2V','Package_TO_SOT_SMD:SOT-23-5',{}),row(1,'C1','ABC123K-1.2','SOT-23-5','','1.2V Fixed LDO Voltage Regulators',12,'BU1')),
                (core.Component('Q1','NPN','Package_TO_SOT_SMD:SOT-23',{}),row(2,'C2','TR123','SOT-23','','Bipolar Transistors',12,'BU1')),
                (core.Component('D1','Schottky','Diode_SMD:D_SOD-123',{}),row(3,'C3','DIODE1','SOD-123','','Schottky Diodes',12,'BU1')),
                (core.Component('D2','LED','LED_SMD:LED_0603_1608Metric',{}),row(4,'C4','LED1','0603','','Light Emitting Diodes - LED',12,'BU1')),
@@ -225,7 +250,7 @@ class BOMTest(unittest.TestCase):
             d.table.Select(0)
             from unittest.mock import patch
             class FakePicker:
-                def __init__(self,parent,refs,parts,query=None): self.value=parts[0]
+                def __init__(self,parent,refs,parts,query=None,all_parts=None): self.value=parts[0]
                 def ShowModal(self): return wx.ID_OK
                 def GetValue(self): return self.value
                 def Destroy(self): pass

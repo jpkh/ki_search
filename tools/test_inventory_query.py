@@ -36,6 +36,40 @@ class QueryTest(unittest.TestCase):
         self.assertTrue(query.structured('0R'))
         self.assertFalse(query.structured('C_ZERO'))
 
+    def test_full_inventory_search_from_candidate_and_width_persistence(self):
+        import tempfile,json
+        settings=importlib.import_module(launcher.PACKAGE+'.settings')
+        rs=[row(1,'C33','AP2112K-3.3TRG1','SOT-23-5','3.3V Positive Fixed LDO',10),
+            row(2,'C18','AP2112K-1.8TRG1','SOT-25','1.8V Positive Fixed LDO',10),
+            row(3,'C12','AP2112K-1.2TRG1','SOT-25','Fixed 1.2V Positive 6V LDO',10),
+            row(4,'C_WRONG','TP4054','SOT-23-5','Battery Chargers ICs',10)]
+        ti=list(row(5,'C2861883','TLV75709PDBVR','SOT-23-5','Linear Voltage Regulator IC Positive Fixed 1 Output',10));ti[3]='TI';rs.append(tuple(ti))
+        parts=core.catalog(rs)
+        self.assertEqual({p.pn for p in query.filter_parts(parts,'AP2112*')},{'C12','C18','C33'})
+        for q in ('LDO 0.9V','LDO 900mV'):
+            self.assertEqual([p.pn for p in query.filter_parts(parts,q)],['C2861883'])
+            self.assertEqual([r[1] for r in query.filter_rows(rs,q)],['C2861883'])
+        app=wx.GetApp() or wx.App(False)
+        with tempfile.TemporaryDirectory() as td:
+            opt=pathlib.Path(td)/'settings.json';opt.write_text(json.dumps({'db_path':'test-folder'}),encoding='utf-8')
+            with patch.object(settings,'_settings_file_override',str(opt)):
+                d=picker.PartPicker(None,'U10',parts[:1],all_parts=parts)
+                try:
+                    self.assertEqual([p.pn for p in d.shown],['C33'])
+                    d.search.SetValue('AP2112*');wx.YieldIfNeeded()
+                    self.assertTrue(d.all_check.GetValue())
+                    self.assertEqual({p.pn for p in d.shown},{'C12','C18','C33'})
+                    d.table.SetColumnWidth(5,83)
+                    resize=wx.ListEvent(wx.EVT_LIST_COL_END_DRAG.typeId,d.table.GetId());resize.SetColumn(5)
+                    d.on_column_resize(resize)
+                finally:d.Destroy()
+                d2=picker.PartPicker(None,'U11',parts,'LDO 0.9V')
+                try:
+                    self.assertEqual(d2.table.GetColumnWidth(5),83)
+                    self.assertEqual([p.pn for p in d2.shown],['C2861883'])
+                    self.assertEqual(json.loads(opt.read_text())['db_path'],'test-folder')
+                finally:d2.Destroy()
+
     def test_native_candidate_sort_and_selection(self):
         app=wx.GetApp() or wx.App(False)
         d=picker.PartPicker(None,'R1',core.catalog(self.fixtures()),'0R 0402')

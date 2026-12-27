@@ -52,6 +52,19 @@ class WritebackTest(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_reject_known_regulator_mismatch_before_writeback(self):
+        fp='Package_TO_SOT_SMD:SOT-23-5'
+        self.sch.write_text(root(symbol(ref='U11',value='LDO 0.9v').replace(R,fp)))
+        original=self.sch.read_bytes()
+        c=core.Component('U11','LDO 0.9v',fp,{},'/root/s1')
+        p=core.Candidate('LCSC','C668215','TP4054','UMW','SOT-23-5L','','Battery Chargers ICs',10,0,(),'manual')
+        with self.assertRaisesRegex(ValueError,'not a linear regulator'):
+            writer.prepare(str(self.board),[(c,p)])
+        p=core.Candidate('LCSC','C23380830','AP2112K-3.3TRG1','TECH PUBLIC','SOT-23-5','','3.3V Fixed LDO',10,0,(),'manual')
+        with self.assertRaisesRegex(ValueError,'output voltage differs'):
+            writer.prepare(str(self.board),[(c,p)])
+        self.assertEqual(self.sch.read_bytes(),original)
+
     def test_preview_apply_and_preserve_footprint(self):
         plan=writer.prepare(str(self.board),[(part(),candidate())])
         self.assertEqual(self.sch.read_bytes(),self.original)

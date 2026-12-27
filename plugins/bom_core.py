@@ -220,6 +220,9 @@ def generic_family(c):
 def package_hint(text):
     """Coarse native/package description family, never a trusted footprint ID."""
     t=str(text or '').upper().replace(' ','')
+    # Supplier SOT25 / SOT-25-5 denotes the five-lead SOT-23 family.
+    # Coarse review evidence only, not a land-pattern approval.
+    if re.fullmatch(r'SOT[-_]?25(?:[-_]?5)?',t):return 'SOT23-5'
     # Standard chips, LED packages, and crystal body-size/pin-count forms.
     m=re.search(r'(?:^|:|_)(?:R_|C_|L_|LED_)?(0201|0402|0603|0805|1008|1010|1206|1210|1812|2010|2220|2512)(?:_|$|\()',t)
     if m:return 'CHIP'+m.group(1)
@@ -279,6 +282,82 @@ def connector_form(text):
     return {re.sub(r'[^A-Z0-9]','',f) for f in forms}
 
 
+# Fixed-output voltage is not interchangeable with input / maximum voltage.
+LDO_RE = r'\bLDO\b|low[ -]drop\s*out|linear\s+voltage\s+regulators?|voltage\s+regulators?\s*[-,]\s*linear'
+NON_LDO_RE = r'\bbattery\s+chargers?\b|\b(?:buck|boost|switching)\s+(?:regulators?|converters?)\b|\b(?:EEPROM|flash memory|load drivers?|power distribution switches?)\b'
+_VNUM = r'(\d+(?:\.\d+)?)\s*(m?)V'
+
+
+def _decimal_voltage(n,scale):
+    return Decimal(n)/(1000 if scale.lower()=='m' else 1)
+
+
+def output_voltage(text):
+    """Only explicit output/fixed voltage evidence; never infer from VIN rating."""
+    t=str(text or '')
+    values=set()
+    patterns=(r'(?<![\w.])'+_VNUM+r'\s*(?:fixed\s+)?(?:positive\s+|negative\s+)?output(?:\s+voltage)?\b',
+              r'\b(?:Vout|output\s+voltage)\s*[:=]?\s*'+_VNUM+r'(?![\w.])',
+              r'\bfixed\s+(?:positive\s+)?'+_VNUM+r'(?![\w.])',
+              r'(?<![\w.])'+_VNUM+r'\s+(?:positive\s+)?fixed\b')
+    for pat in patterns:
+        values.update(_decimal_voltage(n,u) for n,u in re.findall(pat,t,re.I))
+    return next(iter(values)) if len(values)==1 else None
+
+
+def model_output(mpn,maker=''):
+    # Verified manufacturer ordering codes, not a universal model-number heuristic.
+    # Diodes AP2112 datasheet p12: voltage appears explicitly after package code.
+    m=re.fullmatch(r'AP2112(?:K|M|R5A?)-(1\.2|1\.8|2\.5|2\.6|3\.3)(?:V|TRG1|G1)?',str(mpn).strip(),re.I)
+    if m:return Decimal(m.group(1))
+    # TI TLV75709PDBVR orderable variant: 0.9 V fixed output.
+    if norm(maker) in ('ti','texas instruments') and norm(mpn)=='tlv75709pdbvr':return Decimal('0.9')
+    return None
+
+
+def regulator_requirement(c):
+    value=c.value
+    model=field(c,'MPN','Mfg Part Nr','Manufacture Part Number','Manufacturer Part Number','Mfr Part Number')
+    desc=field(c,'Description')
+    v=model_output(value)
+    model_v=model_output(model)
+    ldo=bool(v is not None or model_v is not None or re.search(LDO_RE,value+' '+desc,re.I))
+    # The schematic value / description is authoritative over a previously
+    # selected purchasing MPN. An incorrect assignment must not redefine VOUT.
+    suffix=re.search(r'-(\d+\.\d+)V?$',value,re.I)
+    if v is None and suffix:v=Decimal(suffix.group(1))
+    if ldo and v is None:
+        v=voltage(value) or output_voltage(desc) or output_voltage(value) or model_v
+    if ldo and v is not None and re.search(r'\bnegative\s+(?:fixed\s+)?output\b|\bLDO\s+-\d',value+' '+desc,re.I):v=-abs(v)
+    return ldo,v
+
+
+def regulator_evidence(p):
+    v=model_output(p.mpn,p.maker)
+    is_ldo=bool(v is not None or re.search(LDO_RE,p.description,re.I))
+    if re.search(NON_LDO_RE,p.description,re.I):return False,None
+    if is_ldo:
+        # Do not mistake explicitly adjustable/negative outputs for positive fixed outputs.
+        if re.search(r'\b(?:adjustable|negative)\s+(?:fixed\s+)?output\b|\bnegative\s+fixed\b',p.description,re.I):return True,None
+        explicit=output_voltage(p.description)
+        if v is not None and explicit is not None and v!=explicit:return False,None
+        v=v if v is not None else explicit
+        if v is None and re.search(r'\bfixed\b',p.description,re.I):
+            # Some supplier rows have only a single fixed voltage token.
+            if not re.search(r'\b(?:input|VIN|maximum|range)\b|[~–]',p.description,re.I):v=voltage(p.description)
+    return is_ldo,v
+
+
+def regulator_conflict(c,p):
+    """Block known incompatible manual choices; sparse data remains manual review."""
+    ldo,target=regulator_requirement(c)
+    actual_ldo,actual=regulator_evidence(p)
+    if ldo and re.search(NON_LDO_RE,p.description,re.I):return 'Selected part is not a linear regulator'
+    if target is not None and actual_ldo and actual is not None and actual!=target:
+        return 'Selected regulator output voltage differs'
+    return ''
+
+
 def review_candidates(c,parts):
     family=generic_family(c)
     if family=='TP':return []  # Bare board features are not purchasable parts.
@@ -292,6 +371,7 @@ def review_candidates(c,parts):
     boardpkg=package_hint(c.footprint)
     forms=connector_form(c.footprint+' '+c.value) if family=='J' else set()
     pattern=FAMILY_PATTERNS.get(family)
+    require_ldo,output=regulator_requirement(c) if family=='U' else (False,None)
     result=[]
     for p in parts:
         if not p.mpn or not p.pn:continue
@@ -303,6 +383,11 @@ def review_candidates(c,parts):
         model=model_evidence(model_value,p)
         connector=bool(forms.intersection(connector_form(p.description+' '+p.mpn)))
         samefamily=bool(pattern and re.search(pattern,p.description,re.I))
+        is_ldo,actual_output=regulator_evidence(p) if family=='U' else (False,None)
+        if require_ldo or (output is not None and is_ldo and model):
+            if not is_ldo or (output is not None and actual_output!=output):continue
+            if not (mapped or pkg or model):continue
+            samefamily=True
         if family=='D' and re.search(r'\bLEDs?\b',p.description,re.I):samefamily=False
         evidence=[]
         score=0
@@ -313,6 +398,8 @@ def review_candidates(c,parts):
             score+=min(12,len(common_prefix(re.sub(r'[^A-Z0-9]','',model_value.upper()),re.sub(r'[^A-Z0-9]','',p.mpn.upper()))))
         if connector:evidence.append('connector form');score+=6
         if samefamily:evidence.append('component family');score+=2
+        if is_ldo and output is not None and actual_output==output:
+            evidence.append('fixed output '+str(output)+'V');score+=12
         if kind:
             vals={passive_value(v.replace(' ',''),kind) for v in value_token(p.description,kind)}-{None}
             if target is None or vals!={target} or not re.search(FAMILY_PATTERNS[kind],p.description,re.I):continue
@@ -371,6 +458,8 @@ def match_group(group, parts, copies=1):
         target=nominal(c)
         volts=voltage(c.value) or voltage(field(c,'Voltage','Rated Voltage'))
         for p in hits:
+            mismatch=regulator_conflict(c,p) if generic_family(c)=='U' else ''
+            if mismatch:warnings.append(mismatch)
             if kind and target is not None:
                 vals={passive_value(x.replace(' ',''),kind)
                       for x in value_token(p.description,kind)} - {None}
