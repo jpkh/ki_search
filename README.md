@@ -242,8 +242,13 @@ In PCB Editor, open KI-Search and click **BOM**. Standalone mode hides the
 button. The checker reads fitted footprints from the current board (excluding
 DNP and exclude-from-BOM attributes), groups like components and multiplies
 required quantities by the requested board count. Exact supplier IDs and MPNs
-are matched first; resistor and ceramic capacitor candidates use explicit value,
-standard package size and, when specified, capacitor voltage. Suggestions are
+are matched first; resistors, ceramic capacitors and inductors use explicit
+nominal value, standard package size and, for capacitors, specified voltage.
+Inductor current, DCR, type and land pattern need verification. For other
+component families (including ICs, LEDs, diodes, transistors, crystals,
+connectors, switches and custom footprints), review-only candidates use model,
+family, frequency, package or verified footprint evidence. They are never
+confirmed electrical matches. Suggestions are
 not approval of electrical interchangeability. Select a row to inspect all
 candidates, estimated located quantities and unlocated purchase records.
 
@@ -251,8 +256,14 @@ The saved schematic is also checked with a temporary KiCad XML netlist export
 if the CLI and matching schematic are available. Missing or differing footprint
 assignments are warnings only. Unsaved schematic changes are not visible.
 Searching and suggestions are read-only. Double-click a BOM row to choose an
-inventory candidate, or use **Find other part** for manual search. Selections
-are staged in memory. **Preview / apply to schematic...** lists exact field
+inventory candidate, or, if there are no candidates, open the same manual
+search as **Find other part**. Selections and exclusions are staged in memory
+for the same saved PCB and inventory source, and restored if the BOM dialog
+is closed/reopened within the same PCB Editor process. An early warning
+identifies an open/locked schematic. Close BOM and KI-Search, close the
+schematic, then reopen BOM without exiting PCB Editor. Changed board groups
+or inventory identities require reselection; **Discard draft** clears all.
+Drafts are not stored on disk and do not survive PCB Editor exit. **Preview / apply to schematic...** lists exact field
 changes and requires confirmation. Procurement writeback updates only MPN, manufacturer
 and LCSC/DigiKey/Mouser purchasing fields in the saved schematic. To exclude
 test points or other non-purchased board features, select their BOM row and
