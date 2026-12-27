@@ -192,11 +192,20 @@ def prepare(board_path, assignments):
     data,targets,counts,refs=read_sheets(root)
     locked(data)
     edits={}; changes=[]; selected_fields={}; selected=set()
+    root_uuid='/'+must_child(data[root][2],'uuid').value()
     for c,candidate in assignments:
-        if not c.path or c.path not in targets or c.path in selected:
+        # Native pcbnew footprint paths omit the schematic root UUID; some
+        # board generators include it. Resolve only these two exact forms,
+        # never a reference-only or suffix search. Track the canonical path
+        # so the same symbol cannot be selected through both representations.
+        keys=set()
+        if c.path and c.path.startswith('/') and c.path!='/':
+            keys={key for key in (c.path,root_uuid+c.path) if key in targets}
+        if len(keys)!=1 or keys.intersection(selected):
             raise ValueError(c.ref+': PCB does not have a unique matching schematic UUID. Update PCB from schematic first.')
-        selected.add(c.path)
-        path,symbol,p,ref=targets[c.path]
+        key=keys.pop()
+        selected.add(key)
+        path,symbol,p,ref=targets[key]
         if ref!=c.ref or refs[ref]!=1 or counts[path]!=1:
             raise ValueError(c.ref+': reference mismatch, multi-unit or reused sheet. Edit manually.')
         if prop(p,'Value')!=c.value or prop(p,'Footprint')!=c.footprint or not c.footprint:

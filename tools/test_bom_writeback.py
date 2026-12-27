@@ -74,6 +74,21 @@ class WritebackTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'R2: ambiguous MPN'):
             writer.prepare(str(self.board),[(part(ref='R2',path='/root/s2'),candidate())])
 
+    def test_native_rootless_uuid_paths(self):
+        plan=writer.prepare(str(self.board),[(part(path='/s1'),candidate())])
+        self.assertIn(('R1','LCSC','','C_TEST'),plan.changes)
+        with self.assertRaisesRegex(ValueError,'unique matching schematic UUID'):
+            writer.prepare(str(self.board),[(part(path='/s1'),candidate()),(part(),candidate())])
+        for path in ('/wrong/s1','/wrong/root/s1','/',''):
+            with self.assertRaisesRegex(ValueError,'unique matching schematic UUID'):
+                writer.prepare(str(self.board),[(part(path=path),candidate())])
+        # Two representations mapping to distinct targets remain ambiguous.
+        sub=self.folder/'sub.kicad_sch'
+        sub.write_text(root(symbol(ref='R2',prefix='/root/root'),'subroot'))
+        self.sch.write_text(root(symbol()+sheet('root','sub.kicad_sch')))
+        with self.assertRaisesRegex(ValueError,'unique matching schematic UUID'):
+            writer.prepare(str(self.board),[(part(),candidate())])
+
     def test_reject_stale_lock_and_wrong_uuid(self):
         for c in (part(path='/root/wrong'),part(value='100k'),part(ref='R2')):
             with self.assertRaises(ValueError):
@@ -103,6 +118,8 @@ class WritebackTest(unittest.TestCase):
         self.sch.write_text(root(sheet('sh','sub.kicad_sch')))
         plan=writer.prepare(str(self.board),[(part(path='/root/sh/s1'),candidate())])
         self.assertEqual(list(plan.updated),[sub])
+        rootless=writer.prepare(str(self.board),[(part(path='/sh/s1'),candidate())])
+        self.assertEqual(rootless.updated,plan.updated)
         self.sch.write_text(root(sheet('sh','sub.kicad_sch')+sheet('sh2','sub.kicad_sch')))
         with self.assertRaises(ValueError):
             writer.prepare(str(self.board),[(part(path='/root/sh/s1'),candidate())])
