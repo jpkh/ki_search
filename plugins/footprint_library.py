@@ -217,17 +217,19 @@ def suggested_footprints(package,description,known,installed,limit=24):
     return list(dict.fromkeys(matches+fresh[:limit]+used))
 
 
-def filter_choices(known,installed,query,limit=100):
+def filter_choices(known,installed,query,limit=100,aliases=None):
     """Instant word search. Prefix matches first, then substring matches."""
     terms=query.casefold().split()
     ids=list(dict.fromkeys(list(known)+list(installed)))
-    matches=[fp for fp in ids if all(t in fp.casefold() for t in terms)]
+    aliases=aliases or {}
+    matches=[fp for fp in ids if all(t in (fp+' '+aliases.get(fp,'')).casefold() for t in terms)]
     if terms:
         word=terms[0]
         def rank(fp):
             lib,_,name=fp.casefold().partition(':')
-            if name==word: return 0
-            if name.startswith(word): return 1
+            alias=aliases.get(fp,'').casefold()
+            if name==word or alias==word: return 0
+            if name.startswith(word) or alias.startswith(word): return 1
             if lib.startswith(word): return 2
             return 3
         matches.sort(key=rank)

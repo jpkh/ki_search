@@ -3,6 +3,8 @@ import importlib.util
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 import sys
 import wx
 
@@ -56,27 +58,52 @@ class PickerTest(unittest.TestCase):
 
     def test_native_picker_preselection_filter_and_confirmation(self):
         app=wx.App(False)
-        meta={'identity':('LCSC','C_TEST','MPN','Maker'),'package':'0402',
-              'footprint':'Resistor_SMD:R_0402_1005Metric',
-              'footprint_candidate':'Resistor_SMD:R_0402_1005Metric_HandSolder'}
-        known=[meta['footprint']]
-        installed=[meta['footprint_candidate'],'Capacitor_SMD:C_0603_1608Metric']
-        dlg=picker.FootprintPicker(None,'unused.db',meta,installed=installed,known=known)
-        try:
-            self.assertEqual(dlg.chosen.GetValue(),meta['footprint'])
-            self.assertEqual(dlg.listbox.GetStringSelection(),meta['footprint'])
-            dlg.filter.SetValue('handsolder')
-            dlg._refresh(None)
-            self.assertEqual(dlg.listbox.GetCount(),1)
-            dlg.listbox.SetSelection(0)
-            dlg._select(None)
-            self.assertEqual(dlg.chosen.GetValue(),meta['footprint_candidate'])
-            wx.CallAfter(dlg._accept,None)
-            self.assertEqual(dlg.ShowModal(),wx.ID_OK)
-            self.assertEqual(dlg.GetValue(),meta['footprint_candidate'])
-        finally:
-            dlg.Destroy()
-            wx.YieldIfNeeded()
-            app.Destroy()
+        with tempfile.TemporaryDirectory() as tmp:
+            db=pathlib.Path(tmp)/'components.db'
+            importer=sys.modules[launcher.PACKAGE+'.importer']
+            aliases=sys.modules[launcher.PACKAGE+'.footprint_aliases']
+            importer.ensure_schema(str(db))
+            meta={'identity':('LCSC','C_TEST','MPN','Maker'),'package':'0402',
+                  'footprint':'Resistor_SMD:R_0402_1005Metric',
+                  'footprint_candidate':'Resistor_SMD:R_0402_1005Metric_HandSolder'}
+            cap='Capacitor_SMD:C_0603_1608Metric'
+            known=[meta['footprint'],cap]
+            installed=[meta['footprint_candidate'],cap]
+            dlg=picker.FootprintPicker(None,str(db),meta,installed=installed,known=known)
+            try:
+                self.assertEqual(dlg.chosen.GetValue(),meta['footprint'])
+                self.assertEqual(dlg.visible_ids,sorted(dlg.visible_ids,key=str.casefold))
+                self.assertEqual(dlg.listbox.GetItemText(dlg.listbox.GetFirstSelected()),meta['footprint'])
+                i=dlg.visible_ids.index(meta['footprint'])
+                self.assertEqual(dlg.listbox.GetItemText(i,1),'R_0402')
+                i=dlg.visible_ids.index(cap)
+                self.assertEqual(dlg.listbox.GetItemText(i,1),'C_0603')
+                class FakeAlias:
+                    def __init__(self,*args): pass
+                    def ShowModal(self): return wx.ID_OK
+                    def GetValue(self): return 'TEST CAP'
+                    def Destroy(self): pass
+                # Simulate Short name column double-click on a different row:
+                # only alias changes; the candidate/assignment remains intact.
+                with patch.object(wx,'TextEntryDialog',FakeAlias), patch.object(dlg,'_cell',return_value=(i,1)), patch.object(dlg,'EndModal') as close:
+                    dlg._left_double(SimpleNamespace(GetPosition=lambda:wx.Point(1,1)))
+                    close.assert_not_called()
+                self.assertEqual(dlg.chosen.GetValue(),meta['footprint'])
+                self.assertEqual(aliases.read_aliases(db)[cap],'TEST CAP')
+                self.assertEqual(dlg.listbox.GetItemText(dlg.visible_ids.index(cap),1),'TEST CAP')
+                dlg.filter.SetValue('TEST CAP')
+                self.assertEqual(dlg.visible_ids,[cap])
+                dlg.filter.SetValue('handsolder')
+                self.assertEqual(dlg.listbox.GetItemCount(),1)
+                dlg.listbox.SetItemState(0,wx.LIST_STATE_SELECTED,wx.LIST_STATE_SELECTED)
+                dlg._select(None)
+                self.assertEqual(dlg.chosen.GetValue(),meta['footprint_candidate'])
+                wx.CallAfter(dlg._accept,None)
+                self.assertEqual(dlg.ShowModal(),wx.ID_OK)
+                self.assertEqual(dlg.GetValue(),meta['footprint_candidate'])
+            finally:
+                dlg.Destroy()
+                wx.YieldIfNeeded()
+                app.Destroy()
 
 if __name__=='__main__':unittest.main()

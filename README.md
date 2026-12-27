@@ -109,6 +109,11 @@ part using that ID, or clear the alias to display the full original ID.
 The full ID is always retained for matching, copy, edit, BOM and hover
 tooltips, even when CSV-source tooltips are disabled. Alias searches are
 supported; the remote inventory API exposes aliases read-only.
+The picker lists the exact KiCad original name and editable Short name in
+two alphabetically sorted columns. Double-click Short name to edit only
+the alias, or the original name to select a footprint. The filter also
+matches aliases. Alias editing is explicit and independent of assignment.
+
 Known standard packages and manually verified assignments can be edited: Double-click the
 Footprint cell or right-click Edit Footprint to open a searchable picker of
 used and locally configured KiCad footprints (global libraries, including

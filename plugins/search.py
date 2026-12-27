@@ -498,6 +498,16 @@ class SearchDialog(wx.Dialog):
             value=dlg.GetValue()
         finally:
             dlg.Destroy()
+            # Alias edits are explicitly confirmed independently of the
+            # footprint assignment, so refresh even if the chooser is cancelled.
+            try:
+                self._footprint_aliases=read_aliases(self.get_database_path())
+            except Exception:
+                pass  # Keep last known labels if the database is temporarily unavailable.
+            if self.footprint_col is not None:
+                for index,row in enumerate(self._row_meta):
+                    self.result_list.SetItem(index,self.footprint_col,
+                        display_footprint_id(row['footprint'],self._footprint_aliases))
         if value==meta['footprint']:
             return  # Opening and accepting an unchanged candidate is not a write.
         try:
