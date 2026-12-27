@@ -14,6 +14,7 @@
 
 import os
 import threading
+import traceback
 import wx
 import wx.adv
 import webbrowser
@@ -120,6 +121,7 @@ class SearchDialog(wx.Dialog):
         hbox1.Add(self.scanqr_btn,
                   flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=5)
         self.bom_btn = wx.Button(panel, label="BOM")
+        self.bom_btn.SetToolTip("Review fitted parts on the current PCB and compare them against inventory.")
         hbox1.Add(self.bom_btn, flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=5)
         self.bom_btn.Show(board_provider is not None)
         hbox1.Add(self.settings_btn, flag=wx.ALIGN_CENTER_VERTICAL, border=5)
@@ -164,26 +166,38 @@ class SearchDialog(wx.Dialog):
     def on_bom(self,event):
         if self.board_provider is None:
             return
-        from .bom_board import snapshot
-        from .bom_dialog import BOMDialog
+        dialog=None
+        self.bom_btn.Disable()
+        original_label=self.bom_btn.GetLabel()
+        self.bom_btn.SetLabel("Opening BOM...")
         try:
+            # Imports and modal construction can also fail; report the
+            # reason to the user rather than silently losing a wx event.
+            from .bom_board import snapshot
+            from .bom_dialog import BOMDialog
             board_snapshot=snapshot(self.board_provider())
-        except Exception as exc:
-            wx.MessageBox(str(exc),'BOM review',wx.OK|wx.ICON_WARNING,self)
-            return
-        if self._remote():
-            url=self.options.get('remote_url','')
-            allow=self.options.get('remote_private_http',False)
-            load=lambda: RemoteInventory(url,allow).search('*')
-        else:
-            path=self.get_database_path()
-            load=lambda: inventory_search(path,'*')
-        dialog=BOMDialog(self,board_snapshot,load)
-        try:
+            if self._remote():
+                url=self.options.get('remote_url','')
+                allow=self.options.get('remote_private_http',False)
+                load=lambda: RemoteInventory(url,allow).search('*')
+            else:
+                path=self.get_database_path()
+                if not self._ensure_database(path):
+                    return
+                load=lambda: inventory_search(path,'*')
+            dialog=BOMDialog(self,board_snapshot,load)
+            wx.CallAfter(lambda: dialog.Raise() if not dialog.closed else None)
             dialog.ShowModal()
+        except Exception as exc:
+            traceback.print_exc()
+            wx.MessageBox("{}: {}".format(type(exc).__name__,exc),
+                          'KI-Search BOM could not open',wx.OK|wx.ICON_ERROR,self)
         finally:
-            dialog.closed=True
-            dialog.Destroy()
+            if dialog is not None:
+                dialog.closed=True
+                dialog.Destroy()
+            self.bom_btn.SetLabel(original_label)
+            self.bom_btn.Enable()
 
     # ----- UI helpers ------------------------------------------------------
 

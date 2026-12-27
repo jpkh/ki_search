@@ -1,4 +1,5 @@
 """BOM regression: passive values, stock lots, board snapshot, real wx window."""
+import sys
 import importlib
 import importlib.util
 import pathlib
@@ -87,6 +88,23 @@ class BOMTest(unittest.TestCase):
     def test_real_kicad_and_wx(self):
         # Import pcbnew only in this test, after the standalone tests run.
         import pcbnew as p
+        from unittest.mock import patch
+        logger=importlib.import_module(launcher.PACKAGE+'.log_util')
+        # Actual KiCad 10 bindings lack GetKernel(); log must not raise.
+        with patch('builtins.print') as output:
+            logger.log_message('test logging')
+            output.assert_called_once_with('[KI-Search] [INFO] test logging')
+        # Simulate the installed package's real __init__ path, with registration
+        # stubbed only to avoid registering a standalone test process in KiCad.
+        registration_spec=importlib.util.spec_from_file_location(
+            '_ki_search_registration_test',ROOT/'plugins/__init__.py',
+            submodule_search_locations=[str(ROOT/'plugins')])
+        registered=importlib.util.module_from_spec(registration_spec)
+        sys.modules[registration_spec.name]=registered
+        with patch.object(p.ActionPlugin,'register') as register:
+            registration_spec.loader.exec_module(registered)
+            register.assert_called_once()
+            self.assertIsNotNone(registered.plugin)
         board=p.BOARD()
         def add(ref,dnp=False,excluded=False):
             fp=p.FOOTPRINT(board);board.Add(fp)
@@ -137,6 +155,38 @@ class BOMTest(unittest.TestCase):
                 self.assertFalse(standalone.bom_btn.IsShown())
                 self.assertTrue(plugin.bom_btn.IsShown())
                 wx.YieldIfNeeded()
+                actual=importlib.import_module(launcher.PACKAGE+'.bom_dialog')
+                opened=[]
+                def accept_modal(self):
+                    opened.append(self)
+                    self.loaded([],[],None)
+                    return wx.ID_CANCEL
+                # Actual button event, real construction, no live editor needed.
+                with patch.object(actual.BOMDialog,'ShowModal',accept_modal), patch.object(wx,'CallAfter',lambda fn,*args: None):
+                    evt=wx.CommandEvent(wx.EVT_BUTTON.typeId,plugin.bom_btn.GetId())
+                    plugin.bom_btn.ProcessEvent(evt)
+                self.assertEqual(len(opened),1)
+                self.assertTrue(plugin.bom_btn.IsEnabled())
+                with patch.object(actual,'BOMDialog',side_effect=RuntimeError('test construction failure')), patch.object(wx,'MessageBox') as warning, patch.object(ui2.traceback,'print_exc'):
+                    plugin.bom_btn.ProcessEvent(evt)
+                    self.assertIn('test construction failure',warning.call_args.args[0])
+                self.assertTrue(plugin.bom_btn.IsEnabled())
+                observed=[]
+                def close_real():
+                    for child in wx.GetTopLevelWindows():
+                        if isinstance(child,actual.BOMDialog) and child.IsModal():
+                            observed.append(child.IsShown())
+                            child.closed=True
+                            child.EndModal(wx.ID_CANCEL)
+                # The actual modal nesting is important: the installed
+                # ActionPlugin itself shows SearchDialog with ShowModal.
+                def click_real():
+                    wx.CallLater(150,close_real)
+                    plugin.bom_btn.ProcessEvent(evt)
+                    plugin.EndModal(wx.ID_CANCEL)
+                wx.CallAfter(click_real)
+                self.assertEqual(plugin.ShowModal(),wx.ID_CANCEL)
+                self.assertEqual(observed,[True])
             finally:
                 standalone.Destroy();plugin.Destroy()
 
