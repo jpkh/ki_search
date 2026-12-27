@@ -14,12 +14,16 @@
 
 import json
 import os
+import sqlite3
+import pathlib
+from contextlib import closing
 import wx
 import threading
 
-from .config import settingsFileName, COLUMNS
-from .inventory_backend import RemoteInventory, validate_url
-from .importer import (get_locations, add_location, update_location,
+from .config import settingsFileName, COLUMNS, default_db_filename, default_db_relpath
+from .inventory_backend import (RemoteInventory, validate_url, get_session_token,
+                                set_session_token)
+from .importer import (ensure_schema, get_locations, add_location, update_location,
                        set_location_disabled)
 
 
@@ -82,10 +86,42 @@ def save_options(options):
         wx.MessageBox("Error saving settings: {}".format(e), "Error", wx.OK | wx.ICON_ERROR)
 
 
+def database_path(folder):
+    folder = (folder or "").strip()
+    if folder:
+        return os.path.join(os.path.normpath(folder), default_db_filename)
+    return os.path.join(os.getenv("USER_DOCS") or os.path.expanduser("~/Documents"),
+                        default_db_relpath)
+
+
+def read_local_locations(path):
+    """Inspect a selected file without creating or migrating it."""
+    if not os.path.isfile(path):
+        return ("invalid" if os.path.exists(path) else "missing"), []
+    try:
+        with closing(sqlite3.connect(pathlib.Path(path).resolve().as_uri() + '?mode=ro',
+                                     uri=True, timeout=1)) as conn:
+            tables = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'components' not in tables:
+                return "invalid", []
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(components)")}
+            if not {'lcsc_part_number','manufacture_part_number','description','order_qty'} <= columns:
+                return "invalid", []
+            if 'locations' not in tables:
+                return "legacy", []
+            rows = conn.execute("SELECT id, code, COALESCE(name,''), COALESCE(disabled,0) "
+                                "FROM locations ORDER BY disabled, id").fetchall()
+            return "ready", rows
+    except (sqlite3.Error, OSError, ValueError):
+        return "invalid", []
+
+
 class SettingsDialog(wx.Dialog):
     def __init__(self, parent, options, db_path):
         super().__init__(parent, title="KI-Search Settings", size=(860, 540))
         self.db_path = db_path
+        self._remote_generation = 0
 
         vbox = wx.BoxSizer(wx.VERTICAL)
 
@@ -101,13 +137,21 @@ class SettingsDialog(wx.Dialog):
             self.column_checks[key] = cb
             columns_box.Add(cb, flag=wx.LEFT | wx.RIGHT, border=20)
 
-        columns_box.Add(wx.StaticText(self, label="Database source:"), flag=wx.ALL, border=10)
+        mode_label = wx.StaticText(self, label="Database source:")
+        mode_hint = ("Local: use components.db in the selected folder and allow normal inventory edits. "
+                     "Remote: use a running inventory server for read-only search and BOM review; "
+                     "no automatic local fallback on connection failure.")
+        mode_label.SetToolTip(mode_hint)
+        columns_box.Add(mode_label, flag=wx.ALL, border=10)
         self.db_mode_choice = wx.Choice(self, choices=["Local SQLite file", "Remote inventory API (read-only preview)"])
         self.db_mode_choice.SetSelection(1 if options.get("db_mode") == "remote" else 0)
+        self.db_mode_choice.SetToolTip(mode_hint)
         columns_box.Add(self.db_mode_choice, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=10)
         columns_box.Add(wx.StaticText(self, label="Database folder (components.db is created inside;\nempty = Documents/KiCad/ki-search):"),
                         flag=wx.ALL, border=10)
         self.db_path_ctrl = wx.DirPickerCtrl(self, message="Choose the database folder")
+        self.db_path_ctrl.SetToolTip("Select the folder containing components.db, not the database file. "
+                                     "Leave empty to use Documents/KiCad/ki-search.")
         if options.get('db_path'):
             self.db_path_ctrl.SetPath(options.get('db_path', ''))
         else:
@@ -116,24 +160,68 @@ class SettingsDialog(wx.Dialog):
             self.db_path_ctrl.GetTextCtrl().SetValue('')
         columns_box.Add(self.db_path_ctrl,
                         flag=wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
+        self.local_status = wx.StaticText(self, label="Select the database folder.")
+        self.local_status.SetToolTip("Location list updates when the folder changes. "
+                                     "A missing database is never created without confirmation.")
+        columns_box.Add(self.local_status, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
+        self.create_db_btn = wx.Button(self, label="Create empty database...")
+        self.create_db_btn.SetToolTip("Create components.db in the selected folder after confirmation. "
+                                      "Never overwrites an existing database.")
+        columns_box.Add(self.create_db_btn, flag=wx.LEFT | wx.BOTTOM, border=10)
+        self.create_db_btn.Bind(wx.EVT_BUTTON, self._create_database)
+        self.db_path_ctrl.Bind(wx.EVT_DIRPICKER_CHANGED, self._local_folder_changed)
+        if self.db_path_ctrl.GetTextCtrl():
+            self.db_path_ctrl.GetTextCtrl().Bind(wx.EVT_TEXT, self._local_folder_changed)
 
-        columns_box.Add(wx.StaticText(self, label="Remote API base URL:"), flag=wx.LEFT | wx.RIGHT | wx.TOP, border=10)
+        self.remote_url_label = wx.StaticText(self, label="Remote API base URL:")
+        url_hint = ("Enter the address of a running KI-Search inventory API, including its port. "
+                    "Local test example: http://127.0.0.1:18766 (requires the test server). "
+                    "Use the server's base URL without /v2/status or /v2/search. "
+                    "The KiCad HTTP symbol library is a separate service.")
+        self.remote_url_label.SetToolTip(url_hint)
+        columns_box.Add(self.remote_url_label, flag=wx.LEFT | wx.RIGHT | wx.TOP, border=10)
         self.remote_url_ctrl = wx.TextCtrl(self, value=options.get("remote_url", ""))
-        self.remote_url_ctrl.SetToolTip("Development example: http://127.0.0.1:18766")
+        self.remote_url_ctrl.SetHint("http://127.0.0.1:18766 (example only)")
+        self.remote_url_ctrl.SetToolTip(url_hint)
         columns_box.Add(self.remote_url_ctrl, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=10)
         self.remote_http_check = wx.CheckBox(self, label="Allow HTTP over a trusted private network")
         self.remote_http_check.SetValue(bool(options.get("remote_private_http", False)))
+        self.remote_http_check.SetToolTip("Only enable for a trusted private network or encrypted VPN "
+                                          "with a private IPv4 address. HTTP itself does not encrypt data. "
+                                          "Use HTTPS on other networks. Loopback HTTP needs no checkbox.")
         columns_box.Add(self.remote_http_check, flag=wx.LEFT | wx.TOP, border=10)
+        self.remote_token_label = wx.StaticText(self, label="API token (session only):")
+        token_hint = ("Paste the matching inventory server token here. Masked on screen; "
+                      "retained in memory for this server during the current application session. "
+                      "Not stored in JSON or the URL. Re-enter after restarting KiCad. "
+                      "An environment token is optional for command-line users.")
+        self.remote_token_label.SetToolTip(token_hint)
+        columns_box.Add(self.remote_token_label, flag=wx.LEFT | wx.RIGHT | wx.TOP, border=10)
+        try:
+            token = get_session_token(options.get("remote_url",""), options.get("remote_private_http",False))
+        except ValueError:
+            token = ""
+        self.remote_token_ctrl = wx.TextCtrl(self, value=token, style=wx.TE_PASSWORD)
+        self.remote_token_ctrl.SetToolTip(token_hint)
+        columns_box.Add(self.remote_token_ctrl, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=10)
         self.remote_test = wx.Button(self, label="Test Connection")
+        self.remote_test.SetToolTip("Check authentication, API version and database availability. "
+                                    "Returns the number of recorded lots; does not change stock or settings.")
         columns_box.Add(self.remote_test, flag=wx.LEFT | wx.TOP, border=10)
-        self.remote_status = wx.StaticText(self, label="Token: KI_SEARCH_REMOTE_TOKEN environment variable")
+        self.remote_status = wx.StaticText(self, label="Enter server URL/token, then Test Connection.")
+        self.remote_status.SetToolTip(token_hint)
         columns_box.Add(self.remote_status, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
         self.db_mode_choice.Bind(wx.EVT_CHOICE, self._mode_changed)
         self.remote_test.Bind(wx.EVT_BUTTON, self._test_remote)
+        self.remote_url_ctrl.Bind(wx.EVT_TEXT, self._remote_endpoint_changed)
+        self.remote_token_ctrl.Bind(wx.EVT_TEXT, self._remote_fields_changed)
+        self.remote_http_check.Bind(wx.EVT_CHECKBOX, self._remote_fields_changed)
         self.Bind(wx.EVT_BUTTON, self._validate_ok, id=wx.ID_OK)
 
         self.show_tooltip_check = wx.CheckBox(self, label='Show source CSV file name in row tooltips')
         self.show_tooltip_check.SetValue(bool(options.get('show_source_tooltip', True)))
+        self.show_tooltip_check.SetToolTip("Show the original supplier CSV filename for a result row "
+                                          "when available.")
         columns_box.Add(self.show_tooltip_check, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
 
         hbox = wx.BoxSizer(wx.HORIZONTAL)
@@ -152,53 +240,155 @@ class SettingsDialog(wx.Dialog):
 
         self._mode_changed(None)
 
+    def _invalidate_remote(self):
+        self._remote_generation += 1
+        self.remote_test.Enable(self.db_mode_choice.GetSelection() == 1)
+        self.remote_status.SetLabel("Enter server URL/token, then Test Connection.")
+
+    def _remote_endpoint_changed(self, event):
+        # Never carry a token typed for one destination to another.
+        self.remote_token_ctrl.ChangeValue("")
+        self._remote_fields_changed(event)
+
+    def _remote_fields_changed(self, event):
+        self._invalidate_remote()
+        if self.db_mode_choice.GetSelection() == 1:
+            self._show_loc_rows([])
+            self.loc_note.SetLabel("Remote locations (read only). Test Connection to load.")
+        if event is not None:
+            event.Skip()
+
     def _mode_changed(self, event):
         remote = self.db_mode_choice.GetSelection() == 1
+        self._invalidate_remote()
         self.db_path_ctrl.Enable(not remote)
-        for control in (self.remote_url_ctrl,self.remote_http_check,self.remote_test):
+        for control in (self.remote_url_ctrl,self.remote_http_check,
+                        self.remote_token_ctrl,self.remote_test):
             control.Enable(remote)
-        for control in (self.loc_list,self.loc_code_ctrl,self.loc_name_ctrl,
-                        self.loc_upd_btn,self.loc_add_btn,self.loc_dien_btn):
+        self.loc_code_ctrl.SetEditable(not remote)
+        self.loc_name_ctrl.SetEditable(not remote)
+        for control in (self.loc_upd_btn,self.loc_add_btn,self.loc_dien_btn):
             control.Enable(not remote)
         if remote:
-            self._loc_rows = []
-            self.loc_list.Clear()
-            self._clear_loc_fields()
+            self._show_loc_rows([])
+            self.loc_note.SetLabel("Remote locations (read only). Test Connection to load.")
+            if self.remote_url_ctrl.GetValue().strip() and self.remote_token_ctrl.GetValue():
+                self._test_remote(None)
         else:
-            if os.path.isfile(self.db_path):
-                self._refresh_locations()
-            else:
-                self._loc_rows = []
-                self.loc_list.Clear()
-                self._clear_loc_fields()
+            self.loc_note.SetLabel(self.local_loc_note)
+            self._local_folder_changed(None)
+        if remote:
+            self.local_status.SetLabel("Local folder is not used in Remote mode.")
+            self.create_db_btn.Disable()
+
+    def _selected_folder(self):
+        ctrl = self.db_path_ctrl.GetTextCtrl()
+        return (ctrl.GetValue() if ctrl else self.db_path_ctrl.GetPath()).strip()
+
+    def _local_folder_changed(self, event):
+        if self.db_mode_choice.GetSelection() == 0:
+            self.db_path = database_path(self._selected_folder())
+            state, rows = read_local_locations(self.db_path)
+            labels = {
+                "ready": "Database found ({} locations).".format(len(rows)),
+                "missing": "No components.db: create new or choose another folder.",
+                "legacy": "Existing database: locations are initialized when opened.",
+                "invalid": "Cannot read components.db: choose another folder."
+            }
+            self.local_status.SetLabel(labels[state])
+            self.create_db_btn.Enable(state == "missing" and not os.path.exists(self.db_path))
+            for control in (self.loc_upd_btn,self.loc_add_btn,self.loc_dien_btn):
+                control.Enable(state == "ready")
+            self._show_loc_rows(rows)
+        if event is not None:
+            event.Skip()
+
+    def _create_database(self, event):
+        if self.db_mode_choice.GetSelection() != 0:
+            return False
+        path = database_path(self._selected_folder())
+        if os.path.exists(path):
+            self._local_folder_changed(None)
+            return False
+        answer = wx.MessageBox("No components.db in:\n{}\n\nCreate a new empty database here? "
+                               "Choose No to select another folder.".format(os.path.dirname(path)),
+                               "Database missing", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, self)
+        if answer != wx.YES:
+            return False
+        try:
+            # Exclusively reserve the new file; never initialize an existing
+            # file accidentally created by another process during the prompt.
+            os.makedirs(os.path.dirname(os.path.abspath(path)),exist_ok=True)
+            with open(path,'xb'):
+                pass
+            ensure_schema(path)
+        except (OSError, sqlite3.Error) as exc:
+            wx.MessageBox("Could not create database: {}".format(exc),"Database error",
+                          wx.OK | wx.ICON_ERROR,self)
+            self._local_folder_changed(None)
+            return False
+        self._local_folder_changed(None)
+        return True
 
     def _validate_ok(self, event):
         if self.db_mode_choice.GetSelection() == 1:
             try:
-                validate_url(self.remote_url_ctrl.GetValue(),self.remote_http_check.GetValue())
+                url = self.remote_url_ctrl.GetValue()
+                allow = self.remote_http_check.GetValue()
+                token = self.remote_token_ctrl.GetValue().strip()
+                # Validate and retain only on OK; cancel never saves a token.
+                RemoteInventory(url, allow, token=token)
+                set_session_token(url, allow, token)
             except ValueError as exc:
                 wx.MessageBox(str(exc), "Remote inventory", wx.OK | wx.ICON_WARNING)
+                return
+        else:
+            self._local_folder_changed(None)
+            state, _rows = read_local_locations(self.db_path)
+            if state == "missing" and not self._create_database(None):
+                return
+            if state == "invalid":
+                wx.MessageBox("Cannot read components.db. Choose another database folder.",
+                              "Database error",wx.OK | wx.ICON_ERROR,self)
                 return
         self.EndModal(wx.ID_OK)
 
     def _test_remote(self, event):
+        if self.db_mode_choice.GetSelection() != 1:
+            return
         url = self.remote_url_ctrl.GetValue()
         allow_http = self.remote_http_check.GetValue()
+        token = self.remote_token_ctrl.GetValue().strip()
+        self._remote_generation += 1
+        generation = self._remote_generation
         self.remote_test.Disable()
         self.remote_status.SetLabel("Checking connection...")
+        self._show_loc_rows([])
+        self.loc_note.SetLabel("Loading remote locations (read only)...")
         def worker():
+            rows = []
+            note = "Remote locations could not be loaded."
             try:
-                obj = RemoteInventory(url, allow_http).status()
+                client = RemoteInventory(url, allow_http, token=token)
+                obj = client.status()
                 message = "Connected: {} lots (read only)".format(obj["total"])
+                try:
+                    rows = client.locations()
+                    note = "Remote locations: {} (read only).".format(len(rows))
+                except Exception:
+                    note = "Location list unavailable; update/check inventory server."
             except Exception as exc:
                 message = str(exc)
-            wx.CallAfter(done, message)
-        def done(message):
+            wx.CallAfter(done, message, rows, note)
+        def done(message, rows, note):
             try:
-                if self.IsBeingDeleted():
+                if (self.IsBeingDeleted() or generation != self._remote_generation or
+                        self.db_mode_choice.GetSelection() != 1):
                     return
                 self.remote_status.SetLabel(message)
-                self.remote_test.Enable(self.db_mode_choice.GetSelection() == 1)
+                self.loc_note.SetLabel(note)
+                self._show_loc_rows(rows)
+                self.remote_test.Enable(True)
             except RuntimeError:
                 pass
         threading.Thread(target=worker, daemon=True).start()
@@ -244,6 +434,8 @@ class SettingsDialog(wx.Dialog):
                   "existing rows keep them. UPD saves CODE\n"
                   "and NAME of the selected row. Add uses\n"
                   "the CODE box; the UID is auto-assigned.")
+        self.loc_note = note
+        self.local_loc_note = note.GetLabel()
         note_font = note.GetFont()
         note_font.SetPointSize(max(6, note_font.GetPointSize() - 1))
         note.SetFont(note_font)
@@ -258,13 +450,19 @@ class SettingsDialog(wx.Dialog):
         return sizer
 
     def _refresh_locations(self, select_id=None, select_code=None):
+        if self.db_mode_choice.GetSelection() == 1:
+            return
         try:
-            self._loc_rows = get_locations(self.db_path, include_disabled=True)
+            rows = get_locations(self.db_path, include_disabled=True)
         except Exception:
-            self._loc_rows = []
+            rows = []
+        self._show_loc_rows(rows, select_id, select_code)
+
+    def _show_loc_rows(self, rows, select_id=None, select_code=None):
+        self._loc_rows = rows
         self.loc_list.Set(
-            ["{}  {}  {}".format(loc_id, code, name)
-             for loc_id, code, name, _disabled in self._loc_rows])
+            ["{}  {}  {}{}".format(loc_id, code, name, " (disabled)" if disabled else "")
+             for loc_id, code, name, disabled in self._loc_rows])
         index = None
         if select_id is not None:
             for i, (loc_id, _c, _n, _d) in enumerate(self._loc_rows):
@@ -308,6 +506,14 @@ class SettingsDialog(wx.Dialog):
             self._clear_loc_fields()
 
     def on_loc_update(self, event):
+        if self.db_mode_choice.GetSelection() == 1:
+            return
+        if self.db_path != database_path(self._selected_folder()):
+            self._local_folder_changed(None)
+            return
+        if not os.path.isfile(self.db_path):
+            self._local_folder_changed(None)
+            return
         if self._loc_index is None:
             wx.MessageBox("Select a location first.", "Warning",
                           wx.OK | wx.ICON_WARNING)
@@ -322,6 +528,14 @@ class SettingsDialog(wx.Dialog):
         self._refresh_locations(select_id=loc_id)
 
     def on_loc_add(self, event):
+        if self.db_mode_choice.GetSelection() == 1:
+            return
+        if self.db_path != database_path(self._selected_folder()):
+            self._local_folder_changed(None)
+            return
+        if not os.path.isfile(self.db_path):
+            self._local_folder_changed(None)
+            return
         code = self.loc_code_ctrl.GetValue().strip()
         if not code:
             wx.MessageBox("Type the new location code in the CODE box first.",
@@ -334,6 +548,14 @@ class SettingsDialog(wx.Dialog):
         self._refresh_locations(select_code=code)
 
     def on_loc_toggle(self, event):
+        if self.db_mode_choice.GetSelection() == 1:
+            return
+        if self.db_path != database_path(self._selected_folder()):
+            self._local_folder_changed(None)
+            return
+        if not os.path.isfile(self.db_path):
+            self._local_folder_changed(None)
+            return
         if self._loc_index is None:
             wx.MessageBox("Select a location first.", "Warning",
                           wx.OK | wx.ICON_WARNING)
@@ -349,7 +571,7 @@ class SettingsDialog(wx.Dialog):
         active = [k for k, cb in self.column_checks.items() if cb.GetValue()]
         if not active:
             active = [c[0] for c in COLUMNS]
-        db_path = self.db_path_ctrl.GetPath().strip()
+        db_path = self._selected_folder()
         if db_path:
             db_path = os.path.normpath(db_path)
         return {

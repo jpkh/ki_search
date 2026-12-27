@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from http.server import ThreadingHTTPServer
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
@@ -51,6 +52,12 @@ class RemoteInventoryTest(unittest.TestCase):
                 self.assertEqual(client.status()['total'],1)
                 self.assertEqual(client.search('C_TEST')[0][7],5)
                 self.assertEqual(client.search('R01')[0][1],'C_TEST')
+                locations=client.locations()
+                self.assertTrue(any(row[1]=='R01' for row in locations))
+                with self.assertRaises(HTTPError) as err:
+                    urlopen(url+'/v2/locations')
+                self.assertEqual(err.exception.code,401)
+                self.assertEqual(backend.locations(db),[tuple(row) for row in locations])
                 req=Request(url+'/v1/search?q=C_TEST',headers={'Authorization':'Bearer '+token})
                 with urlopen(req) as response:
                     old=json.loads(response.read())
@@ -94,17 +101,103 @@ class RemoteInventoryTest(unittest.TestCase):
                     dlg.on_import(None)
                     dlg.on_scan_qr(None)
                     self.assertFalse((root/'not-a-local-db').exists())
-                    settings_cls=sys.modules[launcher.PACKAGE+'.settings'].SettingsDialog
+                    # No environment token: the real Settings UI must work on its own.
+                    os.environ.pop(backend.TOKEN_ENV,None)
+                    settings_module=sys.modules[launcher.PACKAGE+'.settings']
+                    settings_cls=settings_module.SettingsDialog
                     sd=settings_cls(dlg,dlg.options,dlg.get_database_path())
                     try:
                         self.assertEqual(sd.get_options()['db_mode'],'remote')
                         self.assertFalse(sd.loc_upd_btn.IsEnabled())
                         self.assertTrue(sd.remote_test.IsEnabled())
+                        self.assertIn("127.0.0.1:18766",sd.remote_url_ctrl.GetHint())
+                        self.assertIn("separate service",sd.remote_url_label.GetToolTip().GetTip())
+                        self.assertIn("without /v2/status",sd.remote_url_ctrl.GetToolTip().GetTip())
+                        self.assertIn("no automatic local fallback",sd.db_mode_choice.GetToolTip().GetTip())
+                        self.assertIn("does not encrypt",sd.remote_http_check.GetToolTip().GetTip())
+                        self.assertIn("does not change stock",sd.remote_test.GetToolTip().GetTip())
+                        self.assertTrue(sd.remote_token_ctrl.GetWindowStyleFlag() & wx.TE_PASSWORD)
+                        self.assertEqual(sd.remote_token_ctrl.GetValue(),'')
+                        self.assertIn("Not stored",sd.remote_token_ctrl.GetToolTip().GetTip())
+                        self.assertEqual(sd.remote_url_ctrl.GetValue(),url)
+                        sd.remote_token_ctrl.SetValue(token)
+                        sd._test_remote(None)
+                        deadline=time.monotonic()+8
+                        while not sd.remote_test.IsEnabled() and time.monotonic()<deadline:
+                            wx.YieldIfNeeded()
+                            time.sleep(.025)
+                        self.assertIn('Connected: 1 lots',sd.remote_status.GetLabel())
+                        self.assertIn('read only',sd.loc_note.GetLabel())
+                        self.assertEqual(sd.loc_list.GetCount(),len(locations))
+                        self.assertTrue(sd.loc_list.IsEnabled())
+                        self.assertFalse(sd.loc_name_ctrl.IsEditable())
+                        self.assertFalse(sd.loc_upd_btn.IsEnabled())
+                        sd.on_loc_update(None)
+                        sd.on_loc_add(None)
+                        sd.on_loc_toggle(None)
+                        with patch.object(sd,'EndModal') as close:
+                            sd._validate_ok(None)
+                            close.assert_called_once_with(wx.ID_OK)
+                        self.assertEqual(backend.RemoteInventory(url).status()['total'],1)
+                        self.assertEqual(backend.get_session_token('http://127.0.0.1:1'),'')
+                        settings_module.save_options(sd.get_options())
+                        self.assertNotIn(token,settings.read_text())
+                        self.assertNotIn('remote_token',settings_module.load_options())
+                        sd.remote_url_ctrl.SetValue('http://127.0.0.1:1')
+                        self.assertEqual(sd.remote_token_ctrl.GetValue(),'')
+                        self.assertEqual(sd.loc_list.GetCount(),0)
+                        sd.remote_url_ctrl.SetValue(url)
+                        self.assertEqual(backend.get_session_token(url),token)
                         sd.db_mode_choice.SetSelection(0)
                         sd._mode_changed(None)
                         self.assertEqual(sd.get_options()['db_mode'],'local')
                         self.assertFalse(sd.remote_test.IsEnabled())
                         self.assertFalse((root/'not-a-local-db').exists())
+                        # Selecting a folder immediately loads its own locations.
+                        second=root/'second'
+                        second.mkdir()
+                        second_db=second/'components.db'
+                        importer.ensure_schema(str(second_db))
+                        importer.add_location(str(second_db),'ZTEST','Second DB')
+                        sd.db_path_ctrl.SetPath(str(second))
+                        event=wx.CommandEvent(wx.EVT_DIRPICKER_CHANGED.typeId,sd.db_path_ctrl.GetId())
+                        sd.db_path_ctrl.ProcessEvent(event)
+                        self.assertEqual(pathlib.Path(sd.db_path),second_db)
+                        self.assertTrue(any(row[1]=='ZTEST' for row in sd._loc_rows))
+                        self.assertTrue(sd.loc_upd_btn.IsEnabled())
+                        sd.db_path_ctrl.SetPath(str(root))
+                        sd._local_folder_changed(None)
+                        self.assertFalse(any(row[1]=='ZTEST' for row in sd._loc_rows))
+                        empty=root/'empty'
+                        empty.mkdir()
+                        sd.db_path_ctrl.SetPath(str(empty))
+                        sd._local_folder_changed(None)
+                        self.assertIn('No components.db',sd.local_status.GetLabel())
+                        self.assertEqual(sd.loc_list.GetCount(),0)
+                        self.assertFalse(sd.loc_upd_btn.IsEnabled())
+                        self.assertTrue(sd.create_db_btn.IsEnabled())
+                        with patch.object(wx,'MessageBox',return_value=wx.NO), patch.object(sd,'EndModal') as close:
+                            sd._validate_ok(None)
+                            close.assert_not_called()
+                        self.assertFalse((empty/'components.db').exists())
+                        with patch.object(wx,'MessageBox',return_value=wx.YES):
+                            self.assertTrue(sd._create_database(None))
+                        self.assertIn('Database found',sd.local_status.GetLabel())
+                        self.assertTrue((empty/'components.db').is_file())
+                        self.assertGreater(sd.loc_list.GetCount(),0)
+                        self.assertFalse(sd.create_db_btn.IsEnabled())
+                        bad=root/'bad'
+                        bad.mkdir()
+                        bad_db=bad/'components.db'
+                        bad_db.write_bytes(b'not a database')
+                        sd.db_path_ctrl.SetPath(str(bad))
+                        sd._local_folder_changed(None)
+                        self.assertIn('Cannot read',sd.local_status.GetLabel())
+                        self.assertFalse(sd.create_db_btn.IsEnabled())
+                        with patch.object(wx,'MessageBox'), patch.object(sd,'EndModal') as close:
+                            sd._validate_ok(None)
+                            close.assert_not_called()
+                        self.assertEqual(bad_db.read_bytes(),b'not a database')
                     finally:
                         sd.Destroy()
                 finally:
@@ -116,6 +209,7 @@ class RemoteInventoryTest(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 thread.join(3)
+                backend._session_tokens.clear()
                 if original_token is None:
                     os.environ.pop(backend.TOKEN_ENV,None)
                 else:

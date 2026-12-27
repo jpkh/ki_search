@@ -22,6 +22,23 @@ TOKEN_ENV = 'KI_SEARCH_REMOTE_TOKEN'
 ROW_COUNT = 18
 MAX_BODY = 8 * 1024 * 1024
 
+# In-memory credentials scoped to an exact validated base URL. Never written
+# into settings or logged. CLI clients can still provide an environment token.
+_session_tokens = {}
+
+
+def get_session_token(url, allow_private_http=False):
+    base = validate_url(url, allow_private_http)
+    return _session_tokens.get(base, os.environ.get(TOKEN_ENV, ''))
+
+
+def set_session_token(url, allow_private_http, token):
+    base = validate_url(url, allow_private_http)
+    if token and (not token.isascii() or any(not 33 <= ord(c) <= 126 for c in token)):
+        raise ValueError('Enter a valid server token without spaces or control characters.')
+    _session_tokens[base] = token
+
+
 
 def _connect(path):
     return sqlite3.connect(pathlib.Path(path).resolve().as_uri() + '?mode=ro',
@@ -34,6 +51,14 @@ def status(path):
         last = conn.execute("SELECT value FROM meta WHERE key='last_update'").fetchone()
     return {'api_version': API_VERSION, 'read_only': True,
             'total': total, 'last_update': last[0] if last else None}
+
+
+def locations(path):
+    """Read-only location list; never call ensure_schema on a snapshot."""
+    with closing(_connect(path)) as conn:
+        return conn.execute(
+            "SELECT id, code, COALESCE(name,''), COALESCE(disabled,0) "
+            "FROM locations ORDER BY disabled, id").fetchall()
 
 
 def search(path, term):
@@ -99,9 +124,11 @@ def validate_url(url, allow_private_http=False):
 class RemoteInventory:
     def __init__(self, url, allow_private_http=False, token=None):
         self.url = validate_url(url, allow_private_http)
-        self.token = token if token is not None else os.environ.get(TOKEN_ENV, '')
+        self.token = token if token is not None else get_session_token(self.url, allow_private_http)
         if not self.token:
-            raise ValueError('Set the {} environment variable before connecting.'.format(TOKEN_ENV))
+            raise ValueError('Enter the remote API token in Settings before connecting.')
+        if not self.token.isascii() or any(not 33 <= ord(c) <= 126 for c in self.token):
+            raise ValueError('Enter a valid server token without spaces or control characters.')
 
     def _get(self, path, query=None):
         url = self.url + '/v2/' + path
@@ -131,6 +158,16 @@ class RemoteInventory:
             raise RuntimeError('Unsupported inventory server capability.')
         return obj
 
+    def locations(self):
+        rows = self._get('locations').get('locations')
+        if not isinstance(rows, list) or not all(
+                isinstance(row, list) and len(row) == 4 and
+                type(row[0]) is int and isinstance(row[1], str) and
+                isinstance(row[2], str) and row[3] in (0, 1)
+                for row in rows):
+            raise RuntimeError('Invalid remote storage locations response.')
+        return rows
+
     def search(self, term):
         obj = self._get('search', {'q': term})
         rows = obj.get('rows')
@@ -156,14 +193,16 @@ def make_handler(db_path, token):
             self.end_headers()
             self.wfile.write(data)
         def do_GET(self):
-            if not hmac.compare_digest(self.headers.get('Authorization',''),
-                                       'Bearer ' + token):
+            if not hmac.compare_digest(self.headers.get('Authorization','').encode('utf-8'),
+                                       ('Bearer ' + token).encode('utf-8')):
                 self._json(401, {'error':'Unauthorized'})
                 return
             parsed = urlsplit(self.path)
             try:
                 if parsed.path in ('/v1/status','/v2/status'):
                     response = status(db_path)
+                elif parsed.path == '/v2/locations':
+                    response = {'locations': locations(db_path)}
                 elif parsed.path in ('/v1/search','/v2/search'):
                     term = parse_qs(parsed.query).get('q', [''])[0]
                     rows = search(db_path, term)

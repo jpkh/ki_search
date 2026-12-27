@@ -18,8 +18,8 @@ import wx
 import wx.adv
 import webbrowser
 
-from .config import COLUMNS, default_db_relpath, default_db_filename, plugin_version, LOCATION_EMPTY
-from .settings import load_options, save_options, SettingsDialog
+from .config import COLUMNS, plugin_version, LOCATION_EMPTY
+from .settings import load_options, save_options, SettingsDialog, database_path
 from .importer import (get_db_stats, ensure_schema, ImportDialog,
                        set_component_location, get_locations, split_component_lot)
 from .qrscan_dialog import ScanQRDialog
@@ -269,13 +269,7 @@ class SearchDialog(wx.Dialog):
 
     def get_database_path(self):
         """Database file path: settings folder override, else USER_DOCS default."""
-        override = (self.options.get('db_path') or '').strip()
-        if override:
-            return os.path.join(override, default_db_filename)
-        user_docs = os.getenv('USER_DOCS')
-        if not user_docs:
-            user_docs = os.path.expanduser("~/Documents")  # Fallback for safety
-        return os.path.join(user_docs, default_db_relpath)
+        return database_path(self.options.get('db_path'))
 
     # ----- Events ----------------------------------------------------------
 
