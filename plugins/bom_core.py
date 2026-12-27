@@ -186,6 +186,155 @@ def availability_warning(parts,required):
     return 'Estimated total purchase quantity below required'
 
 
+# Review-only fallbacks deliberately do not claim pinout/electrical compatibility.
+# Direct IDs and conservative passive suggestions still take precedence.
+FAMILY_PATTERNS={
+    'R': r'\bresistors?\b', 'C': r'\b(?:capacitors?|MLCC)\b',
+    'L': r'\binductors?\b', 'FB': r'\bferrite beads?\b',
+    'LED': r'\bLEDs?\b|light.emitting diode', 'D': r'\bdiodes?\b|rectifiers?',
+    'Q': r'\b(?:transistors?|MOSFETs?|JFETs?|IGBTs?)\b',
+    'U': r'\b(?:ICs?|regulators?|converters?|controllers?|amplifiers?|switches?|logic|microcontrollers?|drivers?|processors?|memory|transceivers?|isolators?|sensors?)\b',
+    'Y': r'\b(?:crystals?|oscillators?|resonators?)\b',
+    'J': r'\b(?:connectors?|headers?|sockets?|jacks?|terminals?|receptacles?)\b',
+    'SW': r'\b(?:switches?|buttons?)\b', 'F': r'\bfuses?\b|resettable fuse',
+    'K': r'\brelays?\b', 'BZ': r'\b(?:buzzers?|speakers?)\b',
+}
+
+
+def generic_family(c):
+    if c.footprint.startswith('LED_') or re.match(r'^LED\d',c.ref,re.I):
+        return 'LED'
+    if c.footprint.startswith('Crystal:'):
+        return 'Y'
+    if c.footprint.startswith('Connector'):
+        return 'J'
+    if c.footprint.startswith('Diode_'):
+        return 'D'
+    if c.footprint.startswith('TestPoint:') or re.match(r'^TP\d',c.ref,re.I):
+        return 'TP'
+    match=re.match(r'^[A-Za-z]+',c.ref)
+    ref=match.group().upper() if match else ''
+    return 'J' if ref in ('P','CN','CON','X') else ref
+
+
+def package_hint(text):
+    """Coarse native/package description family, never a trusted footprint ID."""
+    t=str(text or '').upper().replace(' ','')
+    # Standard chips, LED packages, and crystal body-size/pin-count forms.
+    m=re.search(r'(?:^|:|_)(?:R_|C_|L_|LED_)?(0201|0402|0603|0805|1008|1010|1206|1210|1812|2010|2220|2512)(?:_|$|\()',t)
+    if m:return 'CHIP'+m.group(1)
+    m=re.search(r'(?:SMD_?|CRYSTAL_SMD_?)(\d{4})[-_](\d+)(?:PIN|P)(?:_|$|\()',t)
+    if m:return 'CRYSTAL'+m.group(1)+'-'+m.group(2)
+    m=re.search(r'(?:SOT|SOD|TO)[-_]?(\d+[A-Z]*)(?:[-_](\d+))?',t)
+    if m:
+        prefix=re.search(r'SOT|SOD|TO',m.group()).group()
+        pins=m.group(2)
+        if prefix=='SOT' and m.group(1)=='23' and pins=='3':pins=None
+        # SOT-223 names may count the tab as a fourth terminal. This is
+        # coarse review evidence only, not a land-pattern equivalence.
+        if prefix=='SOT' and m.group(1)=='223' and pins in ('3','4'):pins=None
+        return prefix+m.group(1)+('-'+pins if pins else '')
+    m=re.search(r'(?:SOIC|SOP|TSSOP|SSOP|MSOP|QSOP|VQFN|WQFN|TQFN|QFN|DFN|WSON|LQFP|TQFP|QFP|DIP)[-_]?(\d+)',t)
+    if m:
+        family=re.match(r'[A-Z]+',m.group()).group()
+        return ('SO' if family in ('SOIC','SOP') else family)+m.group(1)
+    m=re.search(r'(?<![A-Z])(?:SMA|SMB|SMC)(?![A-Z])',t)
+    if m:return m.group()
+    m=re.search(r'(?:P(?:ITCH)?[=_-]?)(\d+(?:\.\d+)?)MM',t)
+    if m:return 'PITCH'+str(Decimal(m.group(1)).normalize())
+    return ''
+
+
+def frequency(text):
+    values={Decimal(n)*({'k':1000,'m':1000000,'':1}[u.lower()])
+            for n,u in re.findall(r'(?<![\w.])(\d+(?:\.\d+)?)\s*([kKmM]?)\s*[hH][zZ](?![\w])',str(text))}
+    return next(iter(values)) if len(values)==1 else None
+
+
+def model_evidence(value,p):
+    # Related orderable codes are evidence for review, not interchangeable parts.
+    v=re.sub(r'[^A-Z0-9]','',str(value).upper())
+    mpn=re.sub(r'[^A-Z0-9]','',str(p.mpn).upper())
+    if len(v)<4 or not re.search(r'[A-Z]',v) or not re.search(r'\d',v):return False
+    if re.match(r'^(?:SOT|SOD|SOIC|SOP|QFN|DFN|LED|RESISTOR|CAPACITOR|INDUCTOR)',v):return False
+    if len(v)>=5 and len(mpn)>=5:
+        prefix=common_prefix(v,mpn)
+        if len(prefix)>=5 and re.search(r'[A-Z]',prefix) and re.search(r'\d',prefix):return True
+    token=str(value).strip().upper()
+    return bool(re.fullmatch(r'[A-Z][A-Z0-9-]{3,30}',token) and re.search(r'(?<![A-Z0-9])'+re.escape(token)+r'(?![A-Z0-9])',p.description.upper()))
+
+
+def common_prefix(a,b):
+    i=0
+    for x,y in zip(a,b):
+        if x!=y:break
+        i+=1
+    return a[:i]
+
+
+def connector_form(text):
+    # Broad connector type only; mating style, dimensions, pinout, etc. must
+    # still be checked. Never infer a particular jack from category text.
+    forms=set(re.findall(r'RJ(?:45|11|12)|USB[-_ ]?[ABC](?=\b|_)|HDMI|MICRO[-_ ]?USB|MINI[-_ ]?USB',str(text).upper()))
+    return {re.sub(r'[^A-Z0-9]','',f) for f in forms}
+
+
+def review_candidates(c,parts):
+    family=generic_family(c)
+    if family=='TP':return []  # Bare board features are not purchasable parts.
+    kind=passive_kind(c) or (family if family in ('R','C','L') else '')
+    target=nominal(c) if passive_kind(c) else (passive_value(c.value,kind) if kind else None)
+    if kind and target is None:
+        vals={passive_value(v.replace(' ',''),kind) for v in value_token(c.value,kind)}-{None}
+        target=next(iter(vals)) if len(vals)==1 else None
+    volts=voltage(c.value) or voltage(field(c,'Voltage','Rated Voltage'))
+    freq=frequency(c.value) if family=='Y' else None
+    boardpkg=package_hint(c.footprint)
+    forms=connector_form(c.footprint+' '+c.value) if family=='J' else set()
+    pattern=FAMILY_PATTERNS.get(family)
+    result=[]
+    for p in parts:
+        if not p.mpn or not p.pn:continue
+        mapped=bool(c.footprint and p.footprint==c.footprint)
+        partpkg=package_hint(p.package) or package_hint(p.footprint)
+        pkg=bool(boardpkg and partpkg==boardpkg)
+        if boardpkg and partpkg and not pkg and not mapped:continue
+        model_value=field(c,'MPN','Mfg Part Nr','Manufacture Part Number','Manufacturer Part Number','Mfr Part Number') or c.value
+        model=model_evidence(model_value,p)
+        connector=bool(forms.intersection(connector_form(p.description+' '+p.mpn)))
+        samefamily=bool(pattern and re.search(pattern,p.description,re.I))
+        if family=='D' and re.search(r'\bLEDs?\b',p.description,re.I):samefamily=False
+        evidence=[]
+        score=0
+        if mapped:evidence.append('verified inventory footprint ID');score+=8
+        elif pkg:evidence.append('package family');score+=4
+        if model:
+            evidence.append('related model/description');score+=12
+            score+=min(12,len(common_prefix(re.sub(r'[^A-Z0-9]','',model_value.upper()),re.sub(r'[^A-Z0-9]','',p.mpn.upper()))))
+        if connector:evidence.append('connector form');score+=6
+        if samefamily:evidence.append('component family');score+=2
+        if kind:
+            vals={passive_value(v.replace(' ',''),kind) for v in value_token(p.description,kind)}-{None}
+            if target is None or vals!={target} or not re.search(FAMILY_PATTERNS[kind],p.description,re.I):continue
+            if kind=='L' and re.search(r'\b(?:ferrite beads?|common mode|coupled inductors?)\b',p.description,re.I):continue
+            rating=voltage(p.description) if kind=='C' else None
+            if kind=='C' and volts is not None and rating is not None and rating<volts:continue
+            if not (mapped or pkg or not partpkg):continue
+            evidence.append('nominal value');score+=6
+        elif freq is not None:
+            if frequency(p.description)!=freq or not samefamily:continue
+            evidence.append('frequency');score+=8
+        elif not (mapped or model or ((pkg or connector) and samefamily)):
+            continue
+        if not (mapped or pkg):evidence.append('package not verified')
+        result.append((score,with_reason(p,'REVIEW ONLY: '+', '.join(evidence)+'; verify specifications and pinout')))
+    # If a related model exists, don't bury it among generic package peers.
+    if any('related model/description' in p.reason for _,p in result):
+        result=[(score,p) for score,p in result if 'related model/description' in p.reason or 'verified inventory footprint ID' in p.reason]
+    result.sort(key=lambda x:(-x[0],-x[1].located,-x[1].unlocated,x[1].supplier,x[1].pn))
+    return [p for _,p in result[:20]]
+
+
 def match_group(group, parts, copies=1):
     c=group[0]
     ids=explicit_ids(c)
@@ -269,12 +418,20 @@ def match_group(group, parts, copies=1):
             if hits and status=='Missing':
                 status='Suggested'
         # An unmatched explicit identifier remains a warning even with suggestions.
+    review=False
+    if not hits and not conflict:
+        hits=review_candidates(c,parts)
+        if hits:
+            review=True
+            if status=='Missing':status='Review only'
+            warnings.append('Review only: no confirmed electrical match')
     if hits and kind=='L':
         warnings.append('Verify inductor current/DCR/type')
         if any(not p.footprint for p in hits):
             warnings.append('Inventory footprint unverified')
-    hits.sort(key=lambda p:(p.footprint!=c.footprint, p.located<len(group)*copies,
-                            -(p.located+p.unlocated), -p.located, p.supplier,p.pn))
+    if not review:
+        hits.sort(key=lambda p:(p.footprint!=c.footprint, p.located<len(group)*copies,
+                                -(p.located+p.unlocated), -p.located, p.supplier,p.pn))
     if hits and not any(p.located>=len(group)*copies for p in hits):
         warnings.append(availability_warning(hits,len(group)*copies))
     if not hits:

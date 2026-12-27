@@ -80,6 +80,30 @@ class BOMTest(unittest.TestCase):
         self.assertIn('Inventory footprint unverified',result.warnings)
         self.assertIn('Verify inductor current/DCR/type',result.warnings)
 
+    def test_generic_review_candidates_not_exact(self):
+        cases=[(core.Component('U1','ABC123-1.2V','Package_TO_SOT_SMD:SOT-23-5',{}),row(1,'C1','ABC123K-1.2','SOT-23-5','','LDO Voltage Regulators',12,'BU1')),
+               (core.Component('Q1','NPN','Package_TO_SOT_SMD:SOT-23',{}),row(2,'C2','TR123','SOT-23','','Bipolar Transistors',12,'BU1')),
+               (core.Component('D1','Schottky','Diode_SMD:D_SOD-123',{}),row(3,'C3','DIODE1','SOD-123','','Schottky Diodes',12,'BU1')),
+               (core.Component('D2','LED','LED_SMD:LED_0603_1608Metric',{}),row(4,'C4','LED1','0603','','Light Emitting Diodes - LED',12,'BU1')),
+               (core.Component('Y1','24MHz','Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm',{}),row(5,'C5','XTAL1','SMD3225-4P','','24MHz Crystals',12,'BU1')),
+               (core.Component('J1','Connector','Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical',{}),row(6,'C6','CONN1','P=2.54mm','','Pin Headers',12,'BU1')),
+               (core.Component('X1','Custom','Custom:SpecialFootprint',{}),row(7,'C7','SPECIAL','unknown','Custom:SpecialFootprint','Special parts',12,'BU1'))]
+        for c,r in cases:
+            match=core.match_bom([c],[r])[0]
+            self.assertEqual(match.status,'Review only',(c,match))
+            self.assertEqual([x.pn for x in match.candidates],[r[1]])
+            self.assertIn('Review only: no confirmed electrical match',match.warnings)
+        jack=core.Component('J2','RJ45_LED','Connector_RJ:RJ45_Horizontal',{})
+        rows=[row(8,'C8','JACK','Through Hole','','RJ45 Receptacle Ethernet Connectors',12,'BU1')]
+        self.assertEqual(core.match_bom([jack],rows)[0].status,'Review only')
+        regulator=core.Component('U2','ABC1117-3.3','Package_TO_SOT_SMD:SOT-223-3_TabPin2',{})
+        rows=[row(11,'C11','ABC1117MPX-3.3','SOT-223-4','','3.3V Voltage Regulators',12,'BU1')]
+        self.assertEqual(core.match_bom([regulator],rows)[0].status,'Review only')
+        wrong=row(9,'C9','ABC123K-1.2','SOT-23-6','','LDO Voltage Regulators',12,'BU1')
+        self.assertFalse(core.match_bom([cases[0][0]],[wrong])[0].candidates)
+        wrongfreq=row(10,'C10','XTAL2','SMD3225-4P','','25MHz Crystals',12,'BU1')
+        self.assertFalse(core.match_bom([cases[4][0]],[wrongfreq])[0].candidates)
+
     def test_conflict_and_missing_fp(self):
         c=core.Component('U1','MCU','',{'LCSC':'C1','MPN':'WRONG'})
         rows=[row(1,'C1','RIGHT','QFN','Package:QFN','IC',10,'BU1')]
