@@ -32,6 +32,7 @@ class BOMDialog(wx.Dialog):
         self.table_sort=ReportSort()
         self._sorting=False
         self.inventory=None
+        self.offline_notice=""
         self.closed=False
         self.applying=False
         self.applied=False
@@ -100,18 +101,20 @@ class BOMDialog(wx.Dialog):
         def run():
             try:
                 rows=self.load_inventory()
+                notice=""
+                if isinstance(rows,tuple) and len(rows)==2 and isinstance(rows[1],str): rows,notice=rows
                 warnings=saved_schematic_check(self.board_path,self.components)
                 try:
                     root=Path(self.board_path).with_suffix('.kicad_sch').resolve()
                     paths=tuple(bom_writeback.read_sheets(root)[0]) if self.board_path else ()
                 except (OSError,ValueError):
                     paths=()
-                wx.CallAfter(self.loaded,rows,warnings,None,paths)
+                wx.CallAfter(self.loaded,rows,warnings,None,paths,notice)
             except Exception as exc:
                 wx.CallAfter(self.loaded,None,[],str(exc))
         threading.Thread(target=run,daemon=True).start()
 
-    def loaded(self,rows,warnings,error,paths=()):
+    def loaded(self,rows,warnings,error,paths=(),notice=""):
         if self.closed:
             return
         if error:
@@ -119,6 +122,7 @@ class BOMDialog(wx.Dialog):
             self.details.SetValue('No local fallback or project changes made.')
             return
         self.inventory=rows
+        self.offline_notice=notice
         self.sch_warnings=warnings
         if paths:
             self.lock_paths=paths
@@ -229,7 +233,7 @@ class BOMDialog(wx.Dialog):
         order=('Exact ID','Multiple exact IDs','Suggested','Review only','Missing','Conflict','ID not found')
         labels=' | '.join('{} {}'.format(counts.pop(k,0),k) for k in order)
         if counts: labels+=' | '+' | '.join('{} {}'.format(v,k) for k,v in sorted(counts.items()))
-        self.status.SetLabel('{} fitted / {} groups; {} excluded; {} required; {} assignments; {} exclusion groups staged\n{}'.format(
+        self.status.SetLabel((self.offline_notice+'\n' if self.offline_notice else '')+'{} fitted / {} groups; {} excluded; {} required; {} assignments; {} exclusion groups staged\n{}'.format(
              len(self.components),len(self.rows),self.skipped,len(self.components)*copies,len(self.staged),len(self.staged_exclusions),labels))
         self.Layout()
         self.details.SetValue(self.warning_text())
@@ -289,7 +293,7 @@ class BOMDialog(wx.Dialog):
         self.search_btn.Enable(bool(writable and row and not excluded))
         self.exclude_btn.Enable(bool(writable and row and not assigned and not excluded))
         self.clear_btn.Enable(bool(writable and row and (assigned or excluded)))
-        self.apply_btn.Enable(bool(writable and (self.staged or self.staged_exclusions)))
+        self.apply_btn.Enable(bool(writable and not self.offline_notice and (self.staged or self.staged_exclusions)))
         self.discard_btn.Enable(bool(writable and (self.staged or self.staged_exclusions)))
 
     def select_from(self,row,parts,query=None):
@@ -354,7 +358,7 @@ class BOMDialog(wx.Dialog):
             self.recalculate()
 
     def preview(self,event=None):
-        if self.applying or self.applied or not (self.staged or self.staged_exclusions):
+        if self.offline_notice or self.applying or self.applied or not (self.staged or self.staged_exclusions):
             return
         assignments=[(c,self.staged[self.key(row)]) for row in self.rows
                      if self.key(row) in self.staged for c in row.components]

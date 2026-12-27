@@ -157,6 +157,7 @@ class RemoteInventoryTest(unittest.TestCase):
                         sd._mode_changed(None)
                         self.assertEqual(sd.get_options()['db_mode'],'local')
                         self.assertFalse(sd.remote_test.IsEnabled())
+                        self.assertFalse(sd.cache_btn.IsEnabled())
                         self.assertFalse((root/'not-a-local-db').exists())
                         # Selecting a folder immediately loads its own locations.
                         second=root/'second'

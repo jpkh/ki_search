@@ -286,6 +286,13 @@ class BOMTest(unittest.TestCase):
             self.assertFalse(d.choose_btn.IsEnabled())
             d.clear()
             self.assertFalse(d.staged_exclusions)
+            d.offline_notice='OFFLINE / READ ONLY | Verified test timestamp'
+            d.recalculate()
+            self.assertIn('OFFLINE / READ ONLY',d.status.GetLabel())
+            d.table.Select(0)
+            self.assertTrue(d.search_btn.IsEnabled())
+            d.exclude()
+            self.assertFalse(d.apply_btn.IsEnabled())
         finally:
             d.closed=True
             d.Destroy()

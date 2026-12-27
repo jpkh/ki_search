@@ -250,21 +250,30 @@ def make_handler(db,read_token,write_token=None):
                 if parsed.path=="/v3/capabilities":
                     self.reply(200,{"writable":self.authorized(write_token),
                                     "actions":list(ACTIONS) if self.authorized(write_token) else [],
-                                    "status":"staged","import_and_qr_write":True})
+                                    "status":"staged","import_and_qr_write":True,"snapshot_revision":True})
                     return
-                if parsed.path=="/v3/search":
-                    if not self.authorized(write_token):
+                if parsed.path in ("/v3/search","/v3/snapshot"):
+                    snapshot=parsed.path=="/v3/snapshot"
+                    writable=self.authorized(write_token)
+                    if not snapshot and not writable:
                         self.reply(403,{"error":"Write access required"});return
-                    term=parse_qs(parsed.query).get('q',[''])[0]
+                    query=parse_qs(parsed.query)
+                    term='*' if snapshot else query.get('q',[''])[0]
                     with closing(read_api._connect(db)) as conn:
                         conn.execute('BEGIN')
                         rows=[list(r) for r in read_api.search(db,term,connection=conn)]
-                        states={str(r[0]):lot_state(conn,r[0]) for r in rows}
+                        states={str(r[0]):lot_state(conn,r[0]) for r in rows} if writable else {}
                         aliases=footprint_aliases.aliases_in(conn)
-                        known=[r[0] for r in conn.execute("SELECT footprint FROM part_metadata WHERE footprint_status IN ('standard_package','manual_verified') AND footprint<>'' GROUP BY footprint ORDER BY count(*) DESC,footprint")]
+                        known=[r[0] for r in conn.execute("SELECT footprint FROM part_metadata WHERE footprint_status IN ('standard_package','manual_verified') AND footprint<>'' GROUP BY footprint ORDER BY count(*) DESC,footprint")] if writable else []
                         for row in rows:
                             if row[13]: row[13]=str(row[13]).replace(chr(92),'/').rsplit('/',1)[-1]
-                    self.reply(200,{'rows':rows,'states':states,'aliases':aliases,'known_footprints':known})
+                    body={'rows':rows,'states':states,'aliases':aliases,'known_footprints':known}
+                    if snapshot:
+                        rev=digest([rows,aliases,states,known])
+                        if query.get('revision',[''])[0]==rev:
+                            self.reply(200,{'unchanged':True,'revision':rev});return
+                        body['revision']=rev
+                    self.reply(200,body)
                     return
                 if parsed.path=="/v3/qr-candidates":
                     if not self.authorized(write_token):

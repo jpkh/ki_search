@@ -6,6 +6,23 @@ A KiCad PCB-editor plugin that searches a local SQLite components database
 directly inside pcbnew. Click a supplier part number in the results to open
 its page on the supplier's site (LCSC or DigiKey).
 
+## Version 1.1.8 - offline cache test (2026-12-27)
+
+- Remote mode retains an internal per-user **read-only cache** of the inventory
+  search/BOM projection (not a backup of the full server SQLite database).
+- Startup, a 30-second timer, refresh after writes, and the **Refresh offline copy**
+  button in Settings verify the remote source. New server versions support lightweight
+  conditional snapshot revisions; older servers return the full projection.
+- Validated snapshots are replaced atomically only on changes; last verified
+  time is stored separately. Search and BOM checking work without the network.
+  OFFLINE / READ ONLY is explicit; imports, receiving and inventory mutation
+  remain server-only, never queued or redirected to the original local database.
+- Cache storage is internal to the persistent per-user settings directory
+  (cache/), separate from PCM installation and from the user's local DB.
+  No credentials, editable revision states or imported CSV contents in cache.
+- New server revision endpoint is backward compatible; installation on the
+  existing inventory server is a separate deployment step.
+
 ## Version 1.1.8 - local test fixes (2026-12-27)
 
 - Enter the API token directly in Settings (masked; optional Windows-encrypted persistence).
@@ -92,7 +109,7 @@ Settings offers Local SQLite (the default, preserving the existing path) or
 Remote inventory API (server). Test Connection checks the API version,
 authentication and database. A read token offers search and BOM review; a write
 token enables CSV imports, locations, splitting, trusted footprints, aliases
-and LCSC QR receiving. A connection failure never switches to local mode automatically.
+and LCSC QR receiving. A connection failure never switches to local mode automatically; the dated internal cache is read-only.
 
 The read-only development server is separate from KiCad's HTTP symbol library.
 Run `tools/inventory-server.py --db <snapshot file>` with

@@ -19,6 +19,7 @@ import pathlib
 from contextlib import closing
 import wx
 from .report_sort import ReportSort
+from .offline_cache import refresh as refresh_cache
 from .client_config import config_dir,atomic_write,save_credential,clear_credential,credential_path
 import threading
 
@@ -131,6 +132,7 @@ class SettingsDialog(wx.Dialog):
         super().__init__(parent, title="KI-Search Settings", size=(860, 540))
         self.db_path = db_path
         self._remote_generation = 0
+        self.cache_refresh_requested=False
         self._remote_editable=False
         self._remote_location_states={}
 
@@ -151,7 +153,7 @@ class SettingsDialog(wx.Dialog):
         mode_label = wx.StaticText(self, label="Database source:")
         mode_hint = ("Local: use components.db in the selected folder and allow normal inventory edits. "
                      "Remote: use a running inventory server for search, BOM review and authorized edits; "
-                     "no automatic local fallback on connection failure.")
+                     "no automatic local fallback to your original DB. An internal dated read-only cache is available offline.")
         mode_label.SetToolTip(mode_hint)
         columns_box.Add(mode_label, flag=wx.ALL, border=10)
         self.db_mode_choice = wx.Choice(self, choices=["Local SQLite file", "Remote inventory API (server)"])
@@ -223,12 +225,18 @@ class SettingsDialog(wx.Dialog):
         self.remote_test = wx.Button(self, label="Test Connection")
         self.remote_test.SetToolTip("Check authentication, API version and database availability. "
                                     "Returns the number of recorded lots; does not change stock or settings.")
-        columns_box.Add(self.remote_test, flag=wx.LEFT | wx.TOP, border=10)
+        self.cache_btn=wx.Button(self,label="Refresh offline copy")
+        self.cache_btn.SetToolTip("Update the internal read-only inventory cache now; no stock or settings changes.")
+        actions=wx.BoxSizer(wx.HORIZONTAL)
+        actions.Add(self.remote_test,flag=wx.RIGHT,border=8)
+        actions.Add(self.cache_btn)
+        columns_box.Add(actions, flag=wx.LEFT | wx.TOP, border=10)
         self.remote_status = wx.StaticText(self, label="Enter server URL/token, then Test Connection.")
         self.remote_status.SetToolTip(token_hint)
         columns_box.Add(self.remote_status, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
         self.db_mode_choice.Bind(wx.EVT_CHOICE, self._mode_changed)
         self.remote_test.Bind(wx.EVT_BUTTON, self._test_remote)
+        self.cache_btn.Bind(wx.EVT_BUTTON,lambda event:self._test_remote(event,refresh_offline=True))
         self.remote_url_ctrl.Bind(wx.EVT_TEXT, self._remote_endpoint_changed)
         self.remote_token_ctrl.Bind(wx.EVT_TEXT, self._remote_fields_changed)
         self.remote_http_check.Bind(wx.EVT_CHECKBOX, self._remote_fields_changed)
@@ -262,6 +270,7 @@ class SettingsDialog(wx.Dialog):
         if self.db_mode_choice.GetSelection()==1:
             self._remote_controls(False)
         self.remote_test.Enable(self.db_mode_choice.GetSelection() == 1)
+        self.cache_btn.Enable(self.db_mode_choice.GetSelection() == 1)
         self.remote_status.SetLabel("Enter server URL/token, then Test Connection.")
 
     def _remote_endpoint_changed(self, event):
@@ -298,7 +307,7 @@ class SettingsDialog(wx.Dialog):
         self._invalidate_remote()
         self.db_path_ctrl.Enable(not remote)
         for control in (self.remote_url_ctrl,self.remote_http_check,
-                        self.remote_token_ctrl,self.remote_test):
+                        self.remote_token_ctrl,self.remote_test,self.cache_btn):
             control.Enable(remote)
         self.remember_token.Enable(remote and os.name=='nt')
         self.loc_code_ctrl.SetEditable(not remote)
@@ -392,7 +401,7 @@ class SettingsDialog(wx.Dialog):
                 return
         self.EndModal(wx.ID_OK)
 
-    def _test_remote(self, event):
+    def _test_remote(self, event, refresh_offline=False):
         if self.db_mode_choice.GetSelection() != 1:
             return
         url = self.remote_url_ctrl.GetValue()
@@ -401,17 +410,33 @@ class SettingsDialog(wx.Dialog):
         self._remote_generation += 1
         generation = self._remote_generation
         self.remote_test.Disable()
-        self.remote_status.SetLabel("Checking connection...")
+        self.cache_btn.Disable()
+        self._remote_editable=False;self._remote_location_states={}
+        self._remote_controls(False)
+        if refresh_offline:self.cache_refresh_requested=True
+        self.remote_status.SetLabel("Refreshing offline copy..." if refresh_offline else "Checking connection...")
         self._show_loc_rows([])
         self.loc_note.SetLabel("Loading remote locations (read only)...")
         def worker():
             rows = []; states={}; writable=False
             note = "Remote locations could not be loaded."
             try:
-                client = RemoteInventory(url, allow_http, token=token)
-                obj = client.status()
-                writable=bool(client.capabilities().get("writable"))
-                message = "Connected: {} lots ({})".format(obj["total"],"read/write test" if writable else "read only")
+                if refresh_offline:
+                    snap,obj,_,_,online,warning=refresh_cache(url,allow_http,token=token)
+                    timestamp=snap.get('verified',snap['updated']).replace('T',' ')[:19]+' UTC'
+                    if not online:
+                        message="OFFLINE / READ ONLY | Verified: "+timestamp+warning
+                        wx.CallAfter(done,message,rows,note,False,{})
+                        return
+                    writable=bool(obj.get('writable'))
+                    message=("Offline copy verified: {} lots | {}".format(len(snap['rows']),timestamp)
+                             if not warning else "Server connected; offline copy not saved"+warning)
+                    client=RemoteInventory(url,allow_http,token=token)
+                else:
+                    client = RemoteInventory(url, allow_http, token=token)
+                    obj = client.status()
+                    writable=bool(client.capabilities().get("writable"))
+                    message = "Connected: {} lots ({})".format(obj["total"],"read/write test" if writable else "read only")
                 try:
                     if writable: rows,states=client.location_states()
                     else: rows=client.locations()
@@ -433,6 +458,8 @@ class SettingsDialog(wx.Dialog):
                 self._remote_editable=writable;self._remote_location_states=states
                 self._remote_controls(writable)
                 self.remote_test.Enable(True)
+                self.cache_btn.Enable(True)
+                self.Layout()
             except RuntimeError:
                 pass
         threading.Thread(target=worker, daemon=True).start()

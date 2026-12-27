@@ -23,7 +23,7 @@ from .footprint_aliases import has_aliases, aliases_in, read_aliases
 API_VERSION = 2
 TOKEN_ENV = 'KI_SEARCH_REMOTE_TOKEN'
 ROW_COUNT = 18
-MAX_BODY = 8 * 1024 * 1024
+MAX_BODY = 64 * 1024 * 1024
 
 # In-memory credentials scoped to an exact validated base URL. Never written
 # into settings or logged. CLI clients can still provide an environment token.

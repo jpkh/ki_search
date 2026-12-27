@@ -30,6 +30,7 @@ from .part_metadata import identity, set_footprint, key as part_key
 from .footprint_picker import FootprintPicker
 from .inventory_query import structured, filter_rows, SYMBOLS
 from .report_sort import ReportSort
+from .offline_cache import refresh as refresh_cache, filter_snapshot
 from .footprint_aliases import display_footprint_id, read_aliases, set_alias
 
 
@@ -91,6 +92,12 @@ class SearchDialog(wx.Dialog):
         self._remote_states = {}
         self._remote_known = []
         self._remote_busy = False
+        self._cache_busy = False
+        self._cache_snapshot = None
+        self._cache_result = None
+        self._cache_online = False
+        self._active_query = ""
+        self._cache_refresh_pending = False
         self._footprint_aliases = {}
         # Last used storage location; offers a one-click "Add to <code>"
         # entry in the row context menu. Persisted across sessions.
@@ -170,6 +177,10 @@ class SearchDialog(wx.Dialog):
         panel.SetSizer(vbox)
         # Defer the info refresh so the main dialog shows before any
         # create-database prompt appears
+        self._cache_timer=wx.Timer(self)
+        self.Bind(wx.EVT_TIMER,self._poll_cache,self._cache_timer)
+        self._cache_timer.Start(30000)
+        self.Bind(wx.EVT_WINDOW_DESTROY,self._stop_cache_timer)
         wx.CallAfter(self._refresh_info)
 
     def on_bom(self,event):
@@ -188,7 +199,9 @@ class SearchDialog(wx.Dialog):
             if self._remote():
                 url=self.options.get('remote_url','')
                 allow=self.options.get('remote_private_http',False)
-                load=lambda: RemoteInventory(url,allow).search('*')
+                def load():
+                    snap,stats,states,known,online,warning=refresh_cache(url,allow)
+                    return snap['rows'], '' if online else 'OFFLINE / READ ONLY | Verified '+snap.get('verified',snap['updated'])
                 scope=('remote',url.rstrip('/'))
             else:
                 path=self.get_database_path()
@@ -253,12 +266,12 @@ class SearchDialog(wx.Dialog):
         return RemoteInventory(self.options.get('remote_url',''),self.options.get('remote_private_http',False))
 
     def _can_remote_edit(self,item_index):
-        return (self._remote_writable and not self._remote_busy and
+        return (self._remote_writable and not self._remote_busy and not self._cache_busy and
                 0 <= item_index < len(self._row_meta) and
                 str(self._row_meta[item_index]['rowid']) in self._remote_states)
 
     def _remote_mutate(self,action,params,part=None,location=None):
-        if self._remote_busy or not self._remote_writable: return
+        if self._remote_busy or self._cache_busy or not self._remote_writable: return
         self._remote_busy=True
         self.search_btn.Disable(); self.settings_btn.Disable(); self.import_btn.Disable();self.scanqr_btn.Disable()
         def done(result,error):
@@ -267,29 +280,86 @@ class SearchDialog(wx.Dialog):
             if error: wx.MessageBox(error,'Remote inventory',wx.OK|wx.ICON_ERROR,self)
             elif location is not None: self._remember_location(location)
             if part: self.search_ctrl.SetValue(part)
+            self._active_query=self.search_ctrl.GetValue().strip()
             self._refresh_info()
-            if self.search_ctrl.GetValue().strip(): self.on_search(None)
         self._remote_call(lambda c:c.mutate(action,params),done)
+
+    def _stop_cache_timer(self,event):
+        if event.GetEventObject() is self:
+            self._cache_timer.Stop()
+            self._remote_epoch += 1
+        event.Skip()
+
+    def _poll_cache(self,event):
+        if self._remote() and not self._remote_busy and not self._cache_busy:
+            self._refresh_info()
 
     def _refresh_info(self):
         remote = self._remote()
-        self.import_btn.Enable(not remote)
-        self.scanqr_btn.Enable(not remote)
-        self.search_btn.Enable(True)
         if remote:
-            self._remote_writable=False;self._remote_import_qr=False
-            self.info_label.SetLabel("Remote inventory | Connecting...")
-            def done(stats,error):
+            if self._remote_busy:return
+            if self._cache_busy:
+                self._cache_refresh_pending=True
+                return
+            self._cache_busy=True
+            self.import_btn.Disable();self.scanqr_btn.Disable()
+            if self._cache_snapshot is None:
+                self.info_label.SetLabel("Remote inventory | Connecting...")
+            def done(result,error):
+                self._cache_busy=False
+                previous=self._cache_snapshot
+                was_online=self._cache_online
+                self._cache_online=False
+                self._remote_writable=False;self._remote_import_qr=False
                 if error:
-                    self.info_label.SetLabel("Remote inventory | Offline: " + error)
+                    self._cache_snapshot=None; self._cache_result=None
+                    self._remote_states={};self._remote_known=[]
+                    self.result_list.DeleteAllItems();self._row_meta=[]
+                    self.info_label.SetLabel("Remote inventory | Unavailable: "+error)
+                    self.info_label.SetForegroundColour(wx.Colour("#a14100"))
                 else:
-                    self._remote_writable=bool(stats.get("writable"))
+                    snap,stats,states,known,online,warning=result
+                    self._cache_snapshot=snap; self._cache_result=result
+                    self._cache_online=online
+                    self._remote_writable=online and bool(stats.get("writable"))
                     self._remote_import_qr=self._remote_writable and bool(stats.get("import_and_qr_write"))
-                    self.import_btn.Enable(self._remote_import_qr);self.scanqr_btn.Enable(self._remote_import_qr)
-                    self.info_label.SetLabel("Remote inventory | {} lots | {} | Last update: {}".format(stats["total"],"Read/write test" if self._remote_writable else "Read only",stats.get("last_update") or "unknown"))
+                    self._remote_states=states if self._remote_writable else {}
+                    self._remote_known=known if self._remote_writable else []
+                    self._footprint_aliases=snap['aliases']
+                    timestamp=snap.get('verified',snap['updated']).replace('T',' ')[:19]+' UTC'
+                    if online:
+                        label="Remote inventory | {} lots | {} | Verified: {}".format(len(snap['rows']),"Read/write" if self._remote_writable else "Read only",timestamp)
+                    else:
+                        label="OFFLINE / READ ONLY | {} cached lots | Verified: {}".format(len(snap['rows']),timestamp)
+                    self.info_label.SetToolTip('Server last import: '+str(stats.get('last_update') or 'unknown') if online else 'Cached inventory may be stale. Inventory writes are disabled until reconnection.')
+                    self.info_label.SetLabel(label+warning)
+                    self.info_label.SetForegroundColour(wx.Colour('#333333' if online else '#a14100'))
+                    if self._active_query and (not previous or previous['revision']!=snap['revision'] or was_online!=online):
+                        self._show_cached_search(self._active_query,notify=False)
+                self.import_btn.Enable(self._remote_import_qr and not self._remote_busy)
+                self.scanqr_btn.Enable(self._remote_import_qr and not self._remote_busy)
                 self.Layout()
-            self._remote_call(lambda client: dict(client.status(),**client.capabilities()),done)
+                if self._cache_refresh_pending:
+                    self._cache_refresh_pending=False
+                    self._refresh_info()
+            epoch=self._remote_epoch
+            url=self.options.get('remote_url','')
+            allow=self.options.get('remote_private_http',False)
+            previous_live=self._cache_result
+            def worker():
+                try: result,error=refresh_cache(url,allow,previous_live),None
+                except Exception as exc: result,error=None,str(exc)
+                def finish():
+                    try:
+                        if not self.IsBeingDeleted() and epoch==self._remote_epoch and self._remote():
+                            done(result,error)
+                    except RuntimeError: pass
+                wx.CallAfter(finish)
+            threading.Thread(target=worker,daemon=True).start()
             return
+        self.import_btn.Enable(True)
+        self.scanqr_btn.Enable(True)
+        self.search_btn.Enable(True)
         db_path = self.get_database_path()
         stats = get_db_stats(db_path)
         if not stats['exists']:
@@ -297,6 +367,7 @@ class SearchDialog(wx.Dialog):
                 self.info_label.SetLabel("Database not found: {}".format(db_path))
                 return
             stats = get_db_stats(db_path)
+        self.info_label.SetForegroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOWTEXT))
         last = stats['last_update'] or 'unknown'
         self.info_label.SetLabel(
             "Component lots in DB: {}   |   DB: {}   |   Last update: {}".format(
@@ -376,17 +447,11 @@ class SearchDialog(wx.Dialog):
             return
 
         if self._remote():
-            self.search_btn.Disable()
-            def done(results,error):
-                self.search_btn.Enable()
-                if error:
-                    wx.MessageBox(error, "Remote inventory", wx.OK | wx.ICON_ERROR)
-                    return
-                rows, aliases, states, known = results
-                self._remote_states=states; self._remote_known=known
-                self._footprint_aliases = aliases
-                self._render_results(filter_rows(rows,search_term,aliases) if structured(search_term) else rows)
-            self._remote_call(lambda client: client.editable_search("*" if structured(search_term) else search_term),done)
+            self._active_query=search_term
+            if self._cache_snapshot is None:
+                if not self._cache_busy: self._refresh_info()
+                return
+            self._show_cached_search(search_term)
             return
         db_path = self.get_database_path()
         if not self._ensure_database(db_path):
@@ -394,6 +459,12 @@ class SearchDialog(wx.Dialog):
         results = self.search_database(db_path, search_term)
         self._footprint_aliases = read_aliases(db_path)
         self._render_results(results)
+
+    def _show_cached_search(self,term,notify=True):
+        self.result_list.DeleteAllItems()
+        self._row_meta=[]
+        rows=filter_snapshot(self._cache_snapshot,term)
+        if rows or notify: self._render_results(rows)
 
     def _render_results(self, results):
         if not results:
@@ -558,6 +629,7 @@ class SearchDialog(wx.Dialog):
         remote=self._remote()
         state=self._remote_states.get(str(meta['rowid'])) if remote else None
         def remote_alias(fp,expected,value):
+            if not self._remote_writable or self._cache_busy: raise RuntimeError('Remote inventory is read only or refreshing.')
             client=self._remote_client()
             client.mutate('footprint.alias',{'footprint':fp,'expected_alias':expected,'alias':value})
             return client.footprint_aliases()
@@ -576,6 +648,7 @@ class SearchDialog(wx.Dialog):
                 self._footprint_aliases=remote_aliases if remote else read_aliases(self.get_database_path())
             except Exception:
                 pass  # Keep last known labels if the database is temporarily unavailable.
+            if remote: wx.CallAfter(self._refresh_info)
             if self.footprint_col is not None:
                 for index,row in enumerate(self._row_meta):
                     self.result_list.SetItem(index,self.footprint_col,
@@ -612,6 +685,7 @@ class SearchDialog(wx.Dialog):
                           "Split Quantity", wx.OK | wx.ICON_INFORMATION)
             return
         part = meta['part_number']
+        state=self._remote_states.get(str(meta['rowid'])) if self._remote() else None
         dlg = wx.NumberEntryDialog(
             self,
             "{}: {} components in this lot.\n"
@@ -625,7 +699,7 @@ class SearchDialog(wx.Dialog):
         finally:
             dlg.Destroy()
         if self._remote():
-            state=self._remote_states[str(meta['rowid'])]
+            if not state:return
             self._remote_mutate('lot.split',{'rowid':meta['rowid'],'etag':state['etag'],'new_qty':new_qty},part=part)
             return
         try:
@@ -644,6 +718,7 @@ class SearchDialog(wx.Dialog):
         if self._remote():
             if not self._can_remote_edit(item_index): return
             meta=self._row_meta[item_index]
+            state=self._remote_states.get(str(meta['rowid']))
             try: locations=[row for row in self._remote_client().locations() if not row[3]]
             except Exception as exc:
                 wx.MessageBox(str(exc),'Remote inventory',wx.OK|wx.ICON_ERROR,self);return
@@ -651,7 +726,7 @@ class SearchDialog(wx.Dialog):
             try:
                 if dlg.ShowModal()==wx.ID_OK:
                     new_id=dlg.get_location()
-                    state=self._remote_states[str(meta['rowid'])]
+                    if not state:return
                     self._remote_mutate('lot.location',{'rowid':meta['rowid'],'etag':state['etag'],'location_id':new_id},location=new_id)
             finally: dlg.Destroy()
             return
@@ -709,7 +784,7 @@ class SearchDialog(wx.Dialog):
         save_options(self.options)
 
     def on_import(self, event):
-        if self._remote() and (not self._remote_import_qr or self._remote_busy): return
+        if self._remote() and (not self._remote_import_qr or self._remote_busy or self._cache_busy): return
         dlg = ImportDialog(self,None if self._remote() else self.get_database_path(),remote_client=self._remote_client() if self._remote() else None)
         if dlg.ShowModal() == wx.ID_OK:
             self._refresh_info()
@@ -717,7 +792,7 @@ class SearchDialog(wx.Dialog):
 
     def on_scan_qr(self, event):
         """Open the Scan QR dialog for bag scanning against the DB."""
-        if self._remote() and (not self._remote_import_qr or self._remote_busy): return
+        if self._remote() and (not self._remote_import_qr or self._remote_busy or self._cache_busy): return
         db_path = None if self._remote() else self.get_database_path()
         if not self._remote() and not self._ensure_database(db_path): return
         try: dlg = ScanQRDialog(self,db_path,self.options,remote_client=self._remote_client() if self._remote() else None)
@@ -729,10 +804,12 @@ class SearchDialog(wx.Dialog):
 
     def on_settings(self, event):
         dlg = SettingsDialog(self, self.options, self.get_database_path())
-        if dlg.ShowModal() == wx.ID_OK:
+        result=dlg.ShowModal()
+        if result == wx.ID_OK:
             old_source = (self.options.get("db_mode"),self.options.get("db_path"),self.options.get("remote_url"))
             self._remote_epoch += 1
             self._remote_states={}; self._remote_known=[]; self._remote_writable=False
+            self._cache_snapshot=None;self._cache_result=None;self._cache_online=False;self._cache_busy=False;self._cache_refresh_pending=False;self._active_query=""
             self.options.update(dlg.get_options())
             self._row_meta = []
             if old_source != (self.options.get("db_mode"),self.options.get("db_path"),self.options.get("remote_url")):
@@ -743,7 +820,10 @@ class SearchDialog(wx.Dialog):
             self._refresh_info()
             log_message("Settings saved: db folder = '{}'".format(
                 self.options.get('db_path', '')))
+        refresh_requested=dlg.cache_refresh_requested
         dlg.Destroy()
+        if refresh_requested and self._remote() and result!=wx.ID_OK:
+            self._refresh_info()
 
     # ----- Search ----------------------------------------------------------
 

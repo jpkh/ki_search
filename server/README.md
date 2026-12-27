@@ -190,3 +190,15 @@ Schedule automatic backups with retention/restore checks before cutover.
 
 References: [Microsoft sc.exe create](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/sc-create),
 [WinGet install options](https://learn.microsoft.com/windows/package-manager/winget/install).
+
+### Offline inventory cache revision endpoint (v1.1.8 test)
+
+Authenticated GET /v3/snapshot returns the full inventory search projection,
+aliases, an opaque content revision, and live mutation states only when the
+request uses the write token. GET /v3/snapshot?revision=<revision> returns
+only the revision and unchanged=true when the projection and authorized live
+states still match. GET /v3/capabilities advertises snapshot_revision.
+Read tokens cannot acquire write states. Changes remain atomic; no new DB
+schema, permissions or write actions are introduced. Existing clients and
+older deployed servers remain compatible. The client never caches write
+states or tokens and never queues offline edits.
